@@ -5,6 +5,7 @@ namespace RMS.Contract.Services.Oracle
     public interface IDevicesService
     {
         Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension);
+        Task<DeviceAllFilters> GetAllFiltersAsync();
 
         Task<IEnumerable<SummaryItem>> GetSummaryAsync(
             DateTime dateFrom, DateTime dateTo,

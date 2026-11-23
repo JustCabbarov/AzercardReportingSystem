@@ -16,5 +16,6 @@ namespace RMS.Domain.Repositories.Oracle
             PageRequest? pageReq = null,
             CancellationToken ct = default);
         Task<IEnumerable<string>> GetDistinctColumnValuesAsync(string columnName, CancellationToken ct = default);
+        Task<Dictionary<string, List<string>>> GetFilterOptionsColumnsAsync(CancellationToken ct = default);
     }
 }

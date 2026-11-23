@@ -14,5 +14,6 @@ namespace RMS.Domain.Repositories.Oracle
         Task<IEnumerable<string>> GetDistinctRegionsAsync(CancellationToken ct = default);
         Task<IEnumerable<string>> GetDistinctBanksAsync(CancellationToken ct = default);
         Task<IEnumerable<string>> GetDistinctColumnValuesAsync(string columnName, bool normalizeCity = false, CancellationToken ct = default);
+        Task<Dictionary<string, List<string>>> GetFilterOptionsColumnsAsync(CancellationToken ct = default);
     }
 }

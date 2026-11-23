@@ -36,8 +36,106 @@ namespace RMS.Persitence.Repositories.Oracle
 
         private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Expiry, List<FilterValue> Data)> _filterCache = new();
         private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _filterLocks = new(StringComparer.OrdinalIgnoreCase);
+        private static DeviceAllFilters? _cachedAllFilters;
+        private static DateTime _allFiltersExpiry = DateTime.MinValue;
+        private static readonly SemaphoreSlim _allFiltersLock = new(1, 1);
 
-        public static void ClearCache() => _filterCache.Clear();
+        public static void ClearCache()
+        {
+            _filterCache.Clear();
+            _allFiltersExpiry = DateTime.MinValue;
+            Volatile.Write(ref _cachedAllFilters, null);
+        }
+
+        private sealed class DeviceFilterRow
+        {
+            public string Col_Key { get; set; } = "";
+            public string? Dim_Value { get; set; }
+        }
+
+        // ── /api/filters (single-pass GROUPING SETS) ──────────────────
+        public async Task<DeviceAllFilters> GetAllFiltersAsync()
+        {
+            if (OracleRepositoryBase.StaticCacheEnabled && _cachedAllFilters is not null && DateTime.UtcNow < _allFiltersExpiry)
+                return _cachedAllFilters;
+
+            await _allFiltersLock.WaitAsync();
+            try
+            {
+                if (OracleRepositoryBase.StaticCacheEnabled && _cachedAllFilters is not null && DateTime.UtcNow < _allFiltersExpiry)
+                    return _cachedAllFilters;
+
+                const string sql = """
+                    WITH base AS (
+                        SELECT /*+ MATERIALIZE */
+                            bank_name,
+                            region_name,
+                            mcc_name,
+                            retail_category
+                        FROM mv_devices_base
+                        GROUP BY
+                            bank_name,
+                            region_name,
+                            mcc_name,
+                            retail_category
+                    )
+                    SELECT col_key, dim_value
+                    FROM (
+                        SELECT
+                            CASE
+                                WHEN GROUPING(bank_name) = 0       THEN 'bank_name'
+                                WHEN GROUPING(region_name) = 0     THEN 'region_name'
+                                WHEN GROUPING(mcc_name) = 0        THEN 'mcc_name'
+                                WHEN GROUPING(retail_category) = 0 THEN 'retail_category'
+                            END AS col_key,
+                            CASE
+                                WHEN GROUPING(bank_name) = 0       THEN bank_name
+                                WHEN GROUPING(region_name) = 0     THEN region_name
+                                WHEN GROUPING(mcc_name) = 0        THEN mcc_name
+                                WHEN GROUPING(retail_category) = 0 THEN retail_category
+                            END AS dim_value
+                        FROM base
+                        GROUP BY GROUPING SETS (
+                            (bank_name),
+                            (region_name),
+                            (mcc_name),
+                            (retail_category)
+                        )
+                    )
+                    WHERE dim_value IS NOT NULL
+                    ORDER BY col_key, dim_value
+                    """;
+
+                using var db = Connect();
+                var rows = (await db.QueryAsync<DeviceFilterRow>(new CommandDefinition(
+                    sql,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds))).ToList();
+
+                List<string> Pick(string key) => rows
+                    .Where(r => r.Col_Key == key && r.Dim_Value is not null)
+                    .Select(r => r.Dim_Value!)
+                    .ToList();
+
+                var result = new DeviceAllFilters
+                {
+                    BankNames        = Pick("bank_name"),
+                    RegionNames      = Pick("region_name"),
+                    MccNames         = Pick("mcc_name"),
+                    RetailCategories = Pick("retail_category"),
+                };
+
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                {
+                    _cachedAllFilters = result;
+                    _allFiltersExpiry = DateTime.UtcNow.AddMinutes(30);
+                }
+                return result;
+            }
+            finally
+            {
+                _allFiltersLock.Release();
+            }
+        }
 
         // ── /api/filters ─────────────────────────────────────────────
         public async Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension)

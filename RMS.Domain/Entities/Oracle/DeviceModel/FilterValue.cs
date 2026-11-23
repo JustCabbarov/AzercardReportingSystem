@@ -10,4 +10,12 @@ namespace RMS.Domain.Entities.Oracle.DeviceModel
     {
         public string? DimValue { get; set; }
     }
+
+    public class DeviceAllFilters
+    {
+        public List<string> BankNames { get; set; } = new();
+        public List<string> RegionNames { get; set; } = new();
+        public List<string> MccNames { get; set; } = new();
+        public List<string> RetailCategories { get; set; } = new();
+    }
 }

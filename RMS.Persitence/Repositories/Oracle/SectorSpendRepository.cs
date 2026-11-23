@@ -221,41 +221,39 @@ namespace RMS.Persitence.Repositories.Oracle
                     return _cachedBanks;
 
                 const string sqlWithJoin = """
-                SELECT DISTINCT 
+                SELECT DISTINCT
                     s.bank_name AS Hash,
                     COALESCE(b.bank_name, s.bank_name) AS Name
                 FROM (
-                    SELECT DISTINCT bank_name FROM pg_mv_req1_forecast_input
-                    UNION
-                    SELECT DISTINCT bank_name FROM pg_mv_req5_world_map
-                    UNION
-                    SELECT DISTINCT bank_name FROM pg_mv_req4_az_map
-                    UNION
-                    SELECT DISTINCT bank_name FROM pg_mv_req7_benchmark
-                    UNION
-                    SELECT DISTINCT bank_name FROM pg_mv_req8_sector_spend
+                    SELECT DISTINCT bank_name FROM pg_mv_req1_forecast_input WHERE bank_name IS NOT NULL
+                    UNION ALL
+                    SELECT DISTINCT bank_name FROM pg_mv_req5_world_map WHERE bank_name IS NOT NULL
+                    UNION ALL
+                    SELECT DISTINCT bank_name FROM pg_mv_req4_az_map WHERE bank_name IS NOT NULL
+                    UNION ALL
+                    SELECT DISTINCT bank_name FROM pg_mv_req7_benchmark WHERE bank_name IS NOT NULL
+                    UNION ALL
+                    SELECT DISTINCT bank_name FROM pg_mv_req8_sector_spend WHERE bank_name IS NOT NULL
                 ) s
                 LEFT JOIN banks b ON b.bank_hash = s.bank_name
-                WHERE s.bank_name IS NOT NULL
                 ORDER BY Name
                 """;
 
                 const string fallbackSql = """
-                SELECT DISTINCT 
+                SELECT DISTINCT
                     s.bank_name AS Hash,
                     s.bank_name AS Name
                 FROM (
-                    SELECT DISTINCT bank_name FROM pg_mv_req1_forecast_input
-                    UNION
-                    SELECT DISTINCT bank_name FROM pg_mv_req5_world_map
-                    UNION
-                    SELECT DISTINCT bank_name FROM pg_mv_req4_az_map
-                    UNION
-                    SELECT DISTINCT bank_name FROM pg_mv_req7_benchmark
-                    UNION
-                    SELECT DISTINCT bank_name FROM pg_mv_req8_sector_spend
+                    SELECT DISTINCT bank_name FROM pg_mv_req1_forecast_input WHERE bank_name IS NOT NULL
+                    UNION ALL
+                    SELECT DISTINCT bank_name FROM pg_mv_req5_world_map WHERE bank_name IS NOT NULL
+                    UNION ALL
+                    SELECT DISTINCT bank_name FROM pg_mv_req4_az_map WHERE bank_name IS NOT NULL
+                    UNION ALL
+                    SELECT DISTINCT bank_name FROM pg_mv_req7_benchmark WHERE bank_name IS NOT NULL
+                    UNION ALL
+                    SELECT DISTINCT bank_name FROM pg_mv_req8_sector_spend WHERE bank_name IS NOT NULL
                 ) s
-                WHERE s.bank_name IS NOT NULL
                 ORDER BY Name
                 """;
 

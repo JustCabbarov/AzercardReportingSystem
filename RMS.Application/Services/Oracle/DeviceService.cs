@@ -20,6 +20,14 @@ namespace RMS.Application.Services.Oracle
             _cache = cache;
         }
 
+        public Task<DeviceAllFilters> GetAllFiltersAsync()
+            => _cache is null
+                ? _repo.GetAllFiltersAsync()
+                : _cache.GetOrCreateAsync(
+                    "oracle:lookup:devices:filters:all",
+                    _ => _repo.GetAllFiltersAsync(),
+                    LookupTtl);
+
         public async Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension)
         {
             if (_cache is null)

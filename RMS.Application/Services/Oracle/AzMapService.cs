@@ -115,44 +115,31 @@ namespace RMS.Application.Services.Oracle
 
         private async Task<AzMapFilterOptionsDto> ComputeFilterOptionsAsync(CancellationToken ct)
         {
-            // Trigger single-pass GROUPING SETS cache warm via first call, then resolve all in parallel
-            var acquiringDeviceTypesTask = _repo.GetDistinctColumnValuesAsync("ACQUIRING_DEVICE_TYPE", false, ct);
-            var acquiringDeviceTypes = await acquiringDeviceTypesTask;
+            var cols = await _repo.GetFilterOptionsColumnsAsync(ct);
 
-            var transGroupsTask = _repo.GetDistinctColumnValuesAsync("TRANS_GROUP", false, ct);
-            var operationTypesTask = _repo.GetDistinctColumnValuesAsync("OPERATION_TYPE", false, ct);
-            var tokenStatusesTask = _repo.GetDistinctColumnValuesAsync("TOKEN_STATUS", false, ct);
-            var mccsTask = _repo.GetDistinctColumnValuesAsync("MCC", false, ct);
-            var isAcqCatTask = _repo.GetDistinctColumnValuesAsync("IS_ACQUIRING_CATEGORY", false, ct);
-            var targetBanksTask = _repo.GetDistinctColumnValuesAsync("TARGET_BANK_NAME", false, ct);
-            var sourceBanksTask = _repo.GetDistinctColumnValuesAsync("SOURCE_BANK_NAME", false, ct);
-            var targetCitiesTask = _repo.GetDistinctColumnValuesAsync("TARGET_CITY", true, ct);
-            var paymentSystemsTask = _repo.GetDistinctColumnValuesAsync("PAYMENT_SYSTEM", false, ct);
+            List<string> Pick(string col) =>
+                cols.TryGetValue(col, out var list) ? list : new List<string>();
 
-            await Task.WhenAll(
-                transGroupsTask, operationTypesTask, tokenStatusesTask, mccsTask,
-                isAcqCatTask, targetBanksTask, sourceBanksTask, targetCitiesTask, paymentSystemsTask);
-
-            var targetCityList = (await targetCitiesTask).ToList();
+            var targetCityList = Pick("TARGET_CITY");
             if (targetCityList.Count == 0)
                 targetCityList = (await GetDistinctCitiesAsync(ct)).ToList();
 
-            var sourceBankList = (await sourceBanksTask).ToList();
+            var sourceBankList = Pick("SOURCE_BANK_NAME");
             if (sourceBankList.Count == 0)
                 sourceBankList = (await GetDistinctBanksAsync(ct)).ToList();
 
             return new AzMapFilterOptionsDto
             {
-                AcquiringDeviceTypes = acquiringDeviceTypes.ToList(),
-                TransGroups = (await transGroupsTask).ToList(),
-                OperationTypes = (await operationTypesTask).ToList(),
-                TokenStatuses = (await tokenStatusesTask).ToList(),
-                Mccs = (await mccsTask).ToList(),
-                IsAcquiringCategories = (await isAcqCatTask).ToList(),
-                TargetBankNames = (await targetBanksTask).ToList(),
+                AcquiringDeviceTypes = Pick("ACQUIRING_DEVICE_TYPE"),
+                TransGroups = Pick("TRANS_GROUP"),
+                OperationTypes = Pick("OPERATION_TYPE"),
+                TokenStatuses = Pick("TOKEN_STATUS"),
+                Mccs = Pick("MCC"),
+                IsAcquiringCategories = Pick("IS_ACQUIRING_CATEGORY"),
+                TargetBankNames = Pick("TARGET_BANK_NAME"),
                 SourceBankNames = sourceBankList,
                 TargetCities = targetCityList,
-                PaymentSystems = (await paymentSystemsTask).ToList(),
+                PaymentSystems = Pick("PAYMENT_SYSTEM"),
             };
         }
     }

@@ -106,6 +106,35 @@ namespace RMS.Persitence.Repositories.Oracle
                     return _cachedFilterOptions;
 
                 const string sql = """
+                    WITH base AS (
+                        SELECT /*+ MATERIALIZE */
+                            acquiring_device_type_calc,
+                            trans_group,
+                            operation_type,
+                            token_status,
+                            mcc,
+                            is_acquiring_category,
+                            target_bank_name,
+                            source_bank_name,
+                            target_city,
+                            payment_system,
+                            is_contactless,
+                            MIN(report_date) AS min_d,
+                            MAX(report_date) AS max_d
+                        FROM mv_acquiring_device_transaction
+                        GROUP BY
+                            acquiring_device_type_calc,
+                            trans_group,
+                            operation_type,
+                            token_status,
+                            mcc,
+                            is_acquiring_category,
+                            target_bank_name,
+                            source_bank_name,
+                            target_city,
+                            payment_system,
+                            is_contactless
+                    )
                     SELECT
                         CASE
                             WHEN GROUPING(acquiring_device_type_calc) = 0 THEN 'device'
@@ -138,12 +167,12 @@ namespace RMS.Persitence.Repositories.Oracle
                         CASE WHEN GROUPING_ID(
                             acquiring_device_type_calc, trans_group, operation_type, token_status,
                             mcc, is_acquiring_category, target_bank_name, source_bank_name,
-                            target_city, payment_system, is_contactless) = 2047 THEN MIN(report_date) END AS min_date,
+                            target_city, payment_system, is_contactless) = 2047 THEN MIN(min_d) END AS min_date,
                         CASE WHEN GROUPING_ID(
                             acquiring_device_type_calc, trans_group, operation_type, token_status,
                             mcc, is_acquiring_category, target_bank_name, source_bank_name,
-                            target_city, payment_system, is_contactless) = 2047 THEN MAX(report_date) END AS max_date
-                    FROM mv_acquiring_device_transaction
+                            target_city, payment_system, is_contactless) = 2047 THEN MAX(max_d) END AS max_date
+                    FROM base
                     GROUP BY GROUPING SETS (
                         (acquiring_device_type_calc),
                         (trans_group),

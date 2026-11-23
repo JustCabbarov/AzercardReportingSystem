@@ -6,6 +6,7 @@ namespace RMS.Domain.Repositories.Oracle
     public interface IDevicesRepository
     {
         Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension);
+        Task<DeviceAllFilters> GetAllFiltersAsync();
 
         Task<IEnumerable<SummaryItem>> GetSummaryAsync(
             DateTime dateFrom, DateTime dateTo,

@@ -598,6 +598,158 @@ namespace RMS.Persitence.Repositories.Oracle
             public string? Col_Val { get; set; }
         }
 
+        public async Task<Dictionary<string, List<string>>> GetFilterOptionsColumnsAsync(CancellationToken ct = default)
+        {
+            var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+            if (OracleRepositoryBase.StaticCacheEnabled && _groupingSetsSupported)
+            {
+                var now = DateTime.UtcNow;
+                var allCached = FilterColumnsOrder.All(col =>
+                    _columnCache.TryGetValue(col == "TARGET_CITY" ? "TARGET_CITY:True" : $"{col}:False", out var entry) &&
+                    now < entry.Expiry);
+                if (allCached)
+                {
+                    foreach (var col in FilterColumnsOrder)
+                    {
+                        var key = col == "TARGET_CITY" ? "TARGET_CITY:True" : $"{col}:False";
+                        result[col] = _columnCache[key].Values;
+                    }
+                    return result;
+                }
+            }
+
+            if (_groupingSetsSupported)
+            {
+                await _columnWarmLock.WaitAsync(ct);
+                try
+                {
+                    if (_groupingSetsSupported)
+                    {
+                        if (OracleRepositoryBase.StaticCacheEnabled)
+                        {
+                            var now = DateTime.UtcNow;
+                            var allCached = FilterColumnsOrder.All(col =>
+                                _columnCache.TryGetValue(col == "TARGET_CITY" ? "TARGET_CITY:True" : $"{col}:False", out var entry) &&
+                                now < entry.Expiry);
+                            if (allCached)
+                            {
+                                foreach (var col in FilterColumnsOrder)
+                                {
+                                    var key = col == "TARGET_CITY" ? "TARGET_CITY:True" : $"{col}:False";
+                                    result[col] = _columnCache[key].Values;
+                                }
+                                return result;
+                            }
+                        }
+
+                        const string sql = """
+                            SELECT col_key, col_val
+                            FROM (
+                                SELECT
+                                    CASE
+                                        WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0 THEN 'ACQUIRING_DEVICE_TYPE'
+                                        WHEN GROUPING(TRANS_GROUP) = 0           THEN 'TRANS_GROUP'
+                                        WHEN GROUPING(OPERATION_TYPE) = 0        THEN 'OPERATION_TYPE'
+                                        WHEN GROUPING(TOKEN_STATUS) = 0          THEN 'TOKEN_STATUS'
+                                        WHEN GROUPING(MCC) = 0                   THEN 'MCC'
+                                        WHEN GROUPING(IS_ACQUIRING_CATEGORY) = 0 THEN 'IS_ACQUIRING_CATEGORY'
+                                        WHEN GROUPING(TARGET_BANK_NAME) = 0      THEN 'TARGET_BANK_NAME'
+                                        WHEN GROUPING(SOURCE_BANK_NAME) = 0      THEN 'SOURCE_BANK_NAME'
+                                        WHEN GROUPING(TARGET_CITY) = 0           THEN 'TARGET_CITY'
+                                        WHEN GROUPING(PAYMENT_SYSTEM) = 0        THEN 'PAYMENT_SYSTEM'
+                                    END AS Col_Key,
+                                    CASE
+                                        WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0 THEN TO_CHAR(ACQUIRING_DEVICE_TYPE)
+                                        WHEN GROUPING(TRANS_GROUP) = 0           THEN TO_CHAR(TRANS_GROUP)
+                                        WHEN GROUPING(OPERATION_TYPE) = 0        THEN TO_CHAR(OPERATION_TYPE)
+                                        WHEN GROUPING(TOKEN_STATUS) = 0          THEN TO_CHAR(TOKEN_STATUS)
+                                        WHEN GROUPING(MCC) = 0                   THEN TO_CHAR(MCC)
+                                        WHEN GROUPING(IS_ACQUIRING_CATEGORY) = 0 THEN TO_CHAR(IS_ACQUIRING_CATEGORY)
+                                        WHEN GROUPING(TARGET_BANK_NAME) = 0      THEN TO_CHAR(TARGET_BANK_NAME)
+                                        WHEN GROUPING(SOURCE_BANK_NAME) = 0      THEN TO_CHAR(SOURCE_BANK_NAME)
+                                        WHEN GROUPING(TARGET_CITY) = 0           THEN TO_CHAR(TARGET_CITY)
+                                        WHEN GROUPING(PAYMENT_SYSTEM) = 0        THEN TO_CHAR(PAYMENT_SYSTEM)
+                                    END AS Col_Val
+                                FROM pg_mv_req4_az_map
+                                GROUP BY GROUPING SETS (
+                                    (ACQUIRING_DEVICE_TYPE),
+                                    (TRANS_GROUP),
+                                    (OPERATION_TYPE),
+                                    (TOKEN_STATUS),
+                                    (MCC),
+                                    (IS_ACQUIRING_CATEGORY),
+                                    (TARGET_BANK_NAME),
+                                    (SOURCE_BANK_NAME),
+                                    (TARGET_CITY),
+                                    (PAYMENT_SYSTEM)
+                                )
+                            )
+                            WHERE Col_Val IS NOT NULL
+                            ORDER BY Col_Key, Col_Val
+                            """;
+
+                        using var conn = CreateOracleConnection();
+                        var rows = (await conn.QueryAsync<DistinctColRow>(
+                            new CommandDefinition(
+                                sql,
+                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                cancellationToken: ct))).ToList();
+
+                        var expiry = DateTime.UtcNow.AddMinutes(30);
+                        var grouped = rows
+                            .Where(r => !string.IsNullOrWhiteSpace(r.Col_Val))
+                            .GroupBy(r => r.Col_Key, StringComparer.OrdinalIgnoreCase)
+                            .ToDictionary(
+                                g => g.Key,
+                                g => g.Select(x => x.Col_Val!).ToList(),
+                                StringComparer.OrdinalIgnoreCase);
+
+                        foreach (var col in FilterColumnsOrder)
+                        {
+                            var rawList = grouped.TryGetValue(col, out var list) ? list : new List<string>();
+                            if (col == "TARGET_CITY")
+                            {
+                                var normCities = rawList
+                                    .Select(NormalizeCity)
+                                    .Where(x => x != "DIGER" && !string.IsNullOrWhiteSpace(x))
+                                    .Distinct(StringComparer.Ordinal)
+                                    .OrderBy(x => x, StringComparer.Ordinal)
+                                    .ToList();
+                                result[col] = normCities;
+                                if (OracleRepositoryBase.StaticCacheEnabled)
+                                {
+                                    _columnCache["TARGET_CITY:False"] = (rawList, expiry);
+                                    _columnCache["TARGET_CITY:True"] = (normCities, expiry);
+                                }
+                            }
+                            else
+                            {
+                                result[col] = rawList;
+                                if (OracleRepositoryBase.StaticCacheEnabled)
+                                    _columnCache[$"{col}:False"] = (rawList, expiry);
+                            }
+                        }
+
+                        return result;
+                    }
+                }
+                catch (OracleException ex) when (ex.Number == 904)
+                {
+                    _groupingSetsSupported = false;
+                }
+                finally
+                {
+                    _columnWarmLock.Release();
+                }
+            }
+
+            foreach (var col in FilterColumnsOrder)
+                result[col] = (await GetDistinctColumnValuesAsync(col, col == "TARGET_CITY", ct)).ToList();
+
+            return result;
+        }
+
         private async Task<bool> TryWarmAllColumnsAsync(CancellationToken ct)
         {
             if (!OracleRepositoryBase.StaticCacheEnabled || !_groupingSetsSupported)

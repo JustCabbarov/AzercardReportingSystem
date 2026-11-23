@@ -43,37 +43,26 @@ namespace RMS.Application.Services.Oracle
 
         private async Task<WorldMapFilterOptionsDto> ComputeFilterOptionsAsync(CancellationToken ct)
         {
-            // Trigger single-pass GROUPING SETS cache warm via first call, then resolve all in parallel
-            var isIssuingCategories = (await _repo.GetDistinctColumnValuesAsync("IS_ISSUING_CATEGORY", ct)).ToList();
+            var cols = await _repo.GetFilterOptionsColumnsAsync(ct);
 
-            var cardProductTypesTask = _repo.GetDistinctColumnValuesAsync("CARD_PRODUCT_TYPE_CATEGORY", ct);
-            var paymentSystemsTask = _repo.GetDistinctColumnValuesAsync("PAYMENT_SYSTEM", ct);
-            var cardCurrenciesTask = _repo.GetDistinctColumnValuesAsync("CARD_ACCOUNT_CURRENCY", ct);
-            var sourceBanksTask = _repo.GetDistinctColumnValuesAsync("SOURCE_BANK_NAME", ct);
-            var acquiringDevicesTask = _repo.GetDistinctColumnValuesAsync("ACQUIRING_DEVICE_TYPE", ct);
-            var transGroupsTask = _repo.GetDistinctColumnValuesAsync("TRANS_GROUP", ct);
-            var operationTypesTask = _repo.GetDistinctColumnValuesAsync("OPERATION_TYPE", ct);
-            var tokenStatusesTask = _repo.GetDistinctColumnValuesAsync("TOKEN_STATUS", ct);
+            List<string> Pick(string col) =>
+                cols.TryGetValue(col, out var list) ? list : new List<string>();
 
-            await Task.WhenAll(
-                cardProductTypesTask, paymentSystemsTask, cardCurrenciesTask, sourceBanksTask,
-                acquiringDevicesTask, transGroupsTask, operationTypesTask, tokenStatusesTask);
-
-            var sourceBankNames = (await sourceBanksTask).ToList();
+            var sourceBankNames = Pick("SOURCE_BANK_NAME");
             if (sourceBankNames.Count == 0)
-                sourceBankNames = (await _repo.GetDistinctColumnValuesAsync("BANK_NAME", ct)).ToList();
+                sourceBankNames = Pick("BANK_NAME");
 
             return new WorldMapFilterOptionsDto
             {
-                IsIssuingCategories = isIssuingCategories,
-                CardProductTypeCategories = (await cardProductTypesTask).ToList(),
-                PaymentSystems = (await paymentSystemsTask).ToList(),
-                CardAccountCurrencies = (await cardCurrenciesTask).ToList(),
+                IsIssuingCategories = Pick("IS_ISSUING_CATEGORY"),
+                CardProductTypeCategories = Pick("CARD_PRODUCT_TYPE_CATEGORY"),
+                PaymentSystems = Pick("PAYMENT_SYSTEM"),
+                CardAccountCurrencies = Pick("CARD_ACCOUNT_CURRENCY"),
                 SourceBankNames = sourceBankNames,
-                AcquiringDeviceTypes = (await acquiringDevicesTask).ToList(),
-                TransGroups = (await transGroupsTask).ToList(),
-                OperationTypes = (await operationTypesTask).ToList(),
-                TokenStatuses = (await tokenStatusesTask).ToList(),
+                AcquiringDeviceTypes = Pick("ACQUIRING_DEVICE_TYPE"),
+                TransGroups = Pick("TRANS_GROUP"),
+                OperationTypes = Pick("OPERATION_TYPE"),
+                TokenStatuses = Pick("TOKEN_STATUS"),
             };
         }
 

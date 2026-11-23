@@ -19,20 +19,7 @@ namespace RMS.Presentation.Controllers.Oracle
         [HttpGet("filters")]
         public async Task<IActionResult> GetAllFilters()
         {
-            var bankTask   = _service.GetFiltersAsync("bank_name");
-            var regionTask = _service.GetFiltersAsync("region_name");
-            var mccTask    = _service.GetFiltersAsync("mcc_name");
-            var retailTask = _service.GetFiltersAsync("retail_category");
-
-            await Task.WhenAll(bankTask, regionTask, mccTask, retailTask);
-
-            var result = new
-            {
-                BankNames        = (await bankTask).Select(x => x.DimValue),
-                RegionNames      = (await regionTask).Select(x => x.DimValue),
-                MccNames         = (await mccTask).Select(x => x.DimValue),
-                RetailCategories = (await retailTask).Select(x => x.DimValue)
-            };
+            var result = await _service.GetAllFiltersAsync();
             return Ok(result);
         }
 

@@ -115,8 +115,16 @@ namespace RMS.Persistence.Repositories.Cards
             Volatile.Write(ref _cachedFilterOptions, null);
         }
 
+        private sealed class CardFilterOptionRow
+        {
+            public string Col_Key { get; set; } = "";
+            public string? Col_Val { get; set; }
+            public DateTime? Min_Month { get; set; }
+            public DateTime? Max_Month { get; set; }
+        }
+
         // ─────────────────────────────────────────────
-        // FILTER OPTIONS (Parallel SELECT DISTINCT per column)
+        // FILTER OPTIONS (Single-pass GROUPING SETS)
         // ─────────────────────────────────────────────
         public async Task<FilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default)
         {
@@ -129,54 +137,111 @@ namespace RMS.Persistence.Repositories.Cards
                 if (OracleRepositoryBase.StaticCacheEnabled && _cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
                     return _cachedFilterOptions;
 
-                async Task<List<string>> QueryDistinctAsync(string col)
-                {
-                    using var db = Connect();
-                    return (await db.QueryAsync<string>(new CommandDefinition(
-                        $"SELECT DISTINCT {col} FROM mv_card_portfolio WHERE {col} IS NOT NULL ORDER BY {col}",
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                        cancellationToken: ct))).ToList();
-                }
+                const string sql = """
+                    WITH base AS (
+                        SELECT /*+ MATERIALIZE */
+                            bank_name,
+                            region_name,
+                            payment_scheme,
+                            product_type,
+                            contactless_status,
+                            exp_status,
+                            status_3d,
+                            base_currency_name,
+                            card_product_name,
+                            MIN(report_month) AS min_m,
+                            MAX(report_month) AS max_m
+                        FROM mv_card_portfolio
+                        GROUP BY
+                            bank_name,
+                            region_name,
+                            payment_scheme,
+                            product_type,
+                            contactless_status,
+                            exp_status,
+                            status_3d,
+                            base_currency_name,
+                            card_product_name
+                    )
+                    SELECT col_key, col_val, min_month, max_month
+                    FROM (
+                        SELECT
+                            CASE
+                                WHEN GROUPING(bank_name) = 0          THEN 'bank'
+                                WHEN GROUPING(region_name) = 0        THEN 'region'
+                                WHEN GROUPING(payment_scheme) = 0     THEN 'scheme'
+                                WHEN GROUPING(product_type) = 0       THEN 'product'
+                                WHEN GROUPING(contactless_status) = 0 THEN 'contactless'
+                                WHEN GROUPING(exp_status) = 0         THEN 'exp'
+                                WHEN GROUPING(status_3d) = 0          THEN 'status3d'
+                                WHEN GROUPING(base_currency_name) = 0 THEN 'currency'
+                                WHEN GROUPING(card_product_name) = 0  THEN 'cardproduct'
+                                ELSE 'minmax'
+                            END AS col_key,
+                            CASE
+                                WHEN GROUPING(bank_name) = 0          THEN bank_name
+                                WHEN GROUPING(region_name) = 0        THEN region_name
+                                WHEN GROUPING(payment_scheme) = 0     THEN payment_scheme
+                                WHEN GROUPING(product_type) = 0       THEN product_type
+                                WHEN GROUPING(contactless_status) = 0 THEN contactless_status
+                                WHEN GROUPING(exp_status) = 0         THEN exp_status
+                                WHEN GROUPING(status_3d) = 0          THEN status_3d
+                                WHEN GROUPING(base_currency_name) = 0 THEN base_currency_name
+                                WHEN GROUPING(card_product_name) = 0  THEN card_product_name
+                                ELSE NULL
+                            END AS col_val,
+                            CASE WHEN GROUPING_ID(
+                                bank_name, region_name, payment_scheme, product_type,
+                                contactless_status, exp_status, status_3d, base_currency_name,
+                                card_product_name) = 511 THEN MIN(min_m) END AS min_month,
+                            CASE WHEN GROUPING_ID(
+                                bank_name, region_name, payment_scheme, product_type,
+                                contactless_status, exp_status, status_3d, base_currency_name,
+                                card_product_name) = 511 THEN MAX(max_m) END AS max_month
+                        FROM base
+                        GROUP BY GROUPING SETS (
+                            (bank_name),
+                            (region_name),
+                            (payment_scheme),
+                            (product_type),
+                            (contactless_status),
+                            (exp_status),
+                            (status_3d),
+                            (base_currency_name),
+                            (card_product_name),
+                            ()
+                        )
+                    )
+                    WHERE col_key = 'minmax' OR col_val IS NOT NULL
+                    ORDER BY col_key, col_val
+                    """;
 
-                async Task<(DateTime min_month, DateTime max_month)> QueryMinMaxAsync()
-                {
-                    using var db = Connect();
-                    return await db.QuerySingleAsync<(DateTime min_month, DateTime max_month)>(new CommandDefinition(
-                        "SELECT MIN(report_month) AS min_month, MAX(report_month) AS max_month FROM mv_card_portfolio",
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                        cancellationToken: ct));
-                }
+                using var db = Connect();
+                var rows = (await db.QueryAsync<CardFilterOptionRow>(new CommandDefinition(
+                    sql,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct))).ToList();
 
-                var minMaxTask       = QueryMinMaxAsync();
-                var banksTask        = QueryDistinctAsync("bank_name");
-                var regionsTask      = QueryDistinctAsync("region_name");
-                var schemesTask      = QueryDistinctAsync("payment_scheme");
-                var productTypesTask = QueryDistinctAsync("product_type");
-                var contactlessTask  = QueryDistinctAsync("contactless_status");
-                var expStatusesTask  = QueryDistinctAsync("exp_status");
-                var status3DsTask    = QueryDistinctAsync("status_3d");
-                var currenciesTask   = QueryDistinctAsync("base_currency_name");
-                var cardProductsTask = QueryDistinctAsync("card_product_name");
+                List<string> Pick(string key) => rows
+                    .Where(r => r.Col_Key == key && r.Col_Val is not null)
+                    .Select(r => r.Col_Val!)
+                    .ToList();
 
-                await Task.WhenAll(
-                    minMaxTask, banksTask, regionsTask, schemesTask, productTypesTask,
-                    contactlessTask, expStatusesTask, status3DsTask, currenciesTask, cardProductsTask);
-
-                var minMax = await minMaxTask;
+                var minmax = rows.FirstOrDefault(r => r.Col_Key == "minmax");
 
                 var response = new FilterOptionsResponse
                 {
-                    Banks               = await banksTask,
-                    Regions             = await regionsTask,
-                    PaymentSchemes      = await schemesTask,
-                    ProductTypes        = await productTypesTask,
-                    ContactlessStatuses = await contactlessTask,
-                    ExpStatuses         = await expStatusesTask,
-                    Status3Ds           = await status3DsTask,
-                    Currencies          = await currenciesTask,
-                    CardProducts        = await cardProductsTask,
-                    MinMonth            = minMax.min_month,
-                    MaxMonth            = minMax.max_month
+                    Banks               = Pick("bank"),
+                    Regions             = Pick("region"),
+                    PaymentSchemes      = Pick("scheme"),
+                    ProductTypes        = Pick("product"),
+                    ContactlessStatuses = Pick("contactless"),
+                    ExpStatuses         = Pick("exp"),
+                    Status3Ds           = Pick("status3d"),
+                    Currencies          = Pick("currency"),
+                    CardProducts        = Pick("cardproduct"),
+                    MinMonth            = minmax?.Min_Month ?? default,
+                    MaxMonth            = minmax?.Max_Month ?? default
                 };
 
                 if (OracleRepositoryBase.StaticCacheEnabled)

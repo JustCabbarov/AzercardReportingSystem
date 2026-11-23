@@ -235,7 +235,13 @@ public class CardDashboardRepository : ICardDashboardRepository
         Volatile.Write(ref _cachedLookups, null);
     }
 
-    // ── FILTER LOOKUPS (Parallel SELECT DISTINCT per column) ─────────────────
+    private sealed class FilterLookupRow
+    {
+        public string Col_Key { get; set; } = "";
+        public string? Col_Val { get; set; }
+    }
+
+    // ── FILTER LOOKUPS (Single-pass GROUPING SETS) ────────────────────────────
 
     public async Task<FilterLookupResponse> GetFilterLookupsAsync(CancellationToken ct = default)
     {
@@ -248,34 +254,82 @@ public class CardDashboardRepository : ICardDashboardRepository
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
                 return _cachedLookups;
 
-            async Task<List<string>> QueryColAsync(string col)
-            {
-                using var con = Connection;
-                return (await con.QueryAsync<string>(new CommandDefinition(
-                    $"SELECT DISTINCT {col} FROM MV_CARD_DASHBOARD WHERE {col} IS NOT NULL ORDER BY 1",
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct))).ToList();
-            }
+            const string sql = """
+                WITH base AS (
+                    SELECT /*+ MATERIALIZE */
+                        PAYMENT_SYSTEM,
+                        IS_ISSUING_CATEGORY,
+                        OPERATION_TYPE,
+                        CARD_PRODUCT_TYPE_CATEGORY,
+                        TOKEN_STATUS,
+                        TRANS_GROUP,
+                        TARGET_BANK_NAME
+                    FROM MV_CARD_DASHBOARD
+                    GROUP BY
+                        PAYMENT_SYSTEM,
+                        IS_ISSUING_CATEGORY,
+                        OPERATION_TYPE,
+                        CARD_PRODUCT_TYPE_CATEGORY,
+                        TOKEN_STATUS,
+                        TRANS_GROUP,
+                        TARGET_BANK_NAME
+                )
+                SELECT col_key, col_val
+                FROM (
+                    SELECT
+                        CASE
+                            WHEN GROUPING(PAYMENT_SYSTEM) = 0             THEN 'ps'
+                            WHEN GROUPING(IS_ISSUING_CATEGORY) = 0        THEN 'pt'
+                            WHEN GROUPING(OPERATION_TYPE) = 0             THEN 'ot'
+                            WHEN GROUPING(CARD_PRODUCT_TYPE_CATEGORY) = 0 THEN 'ct'
+                            WHEN GROUPING(TOKEN_STATUS) = 0               THEN 'ts'
+                            WHEN GROUPING(TRANS_GROUP) = 0                THEN 'tg'
+                            WHEN GROUPING(TARGET_BANK_NAME) = 0           THEN 'tb'
+                        END AS col_key,
+                        CASE
+                            WHEN GROUPING(PAYMENT_SYSTEM) = 0             THEN PAYMENT_SYSTEM
+                            WHEN GROUPING(IS_ISSUING_CATEGORY) = 0        THEN IS_ISSUING_CATEGORY
+                            WHEN GROUPING(OPERATION_TYPE) = 0             THEN OPERATION_TYPE
+                            WHEN GROUPING(CARD_PRODUCT_TYPE_CATEGORY) = 0 THEN CARD_PRODUCT_TYPE_CATEGORY
+                            WHEN GROUPING(TOKEN_STATUS) = 0               THEN TOKEN_STATUS
+                            WHEN GROUPING(TRANS_GROUP) = 0                THEN TRANS_GROUP
+                            WHEN GROUPING(TARGET_BANK_NAME) = 0           THEN TARGET_BANK_NAME
+                        END AS col_val
+                    FROM base
+                    GROUP BY GROUPING SETS (
+                        (PAYMENT_SYSTEM),
+                        (IS_ISSUING_CATEGORY),
+                        (OPERATION_TYPE),
+                        (CARD_PRODUCT_TYPE_CATEGORY),
+                        (TOKEN_STATUS),
+                        (TRANS_GROUP),
+                        (TARGET_BANK_NAME)
+                    )
+                )
+                WHERE col_val IS NOT NULL
+                ORDER BY col_key, col_val
+                """;
 
-            var psTask = QueryColAsync("PAYMENT_SYSTEM");
-            var ptTask = QueryColAsync("IS_ISSUING_CATEGORY");
-            var otTask = QueryColAsync("OPERATION_TYPE");
-            var ctTask = QueryColAsync("CARD_PRODUCT_TYPE_CATEGORY");
-            var tsTask = QueryColAsync("TOKEN_STATUS");
-            var tgTask = QueryColAsync("TRANS_GROUP");
-            var tbTask = QueryColAsync("TARGET_BANK_NAME");
+            using var con = Connection;
+            var rows = (await con.QueryAsync<FilterLookupRow>(new CommandDefinition(
+                sql,
+                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                cancellationToken: ct))).ToList();
 
-            await Task.WhenAll(psTask, ptTask, otTask, ctTask, tsTask, tgTask, tbTask);
+            List<string> Pick(string key) => rows
+                .Where(r => r.Col_Key == key && r.Col_Val is not null)
+                .Select(r => r.Col_Val!)
+                .ToList();
 
             var response = new FilterLookupResponse
             {
-                PaymentSystems     = await psTask,
-                PaymentTypes       = await ptTask,
-                OperationTypes     = await otTask,
-                CardTypeCategories = await ctTask,
-                TokenStatuses      = await tsTask,
-                TransGroups        = await tgTask,
-                TargetBankNames    = await tbTask,
+                PaymentSystems     = Pick("ps"),
+                PaymentTypes       = Pick("pt"),
+                OperationTypes     = Pick("ot"),
+                CardTypeCategories = Pick("ct"),
+                TokenStatuses      = Pick("ts"),
+                TransGroups        = Pick("tg"),
+                TargetBankNames    = Pick("tb"),
             };
 
             if (OracleRepositoryBase.StaticCacheEnabled)
