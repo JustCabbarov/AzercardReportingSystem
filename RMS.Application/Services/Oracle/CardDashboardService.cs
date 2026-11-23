@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using RMS.Application.Caching;
 using RMS.Application.Forecasting;
 using RMS.Contract.Services.Oracle;
 using RMS.Domain.Entities.Oracle;
@@ -9,44 +10,60 @@ namespace RMS.Application.Services.Oracle
 {
     public class CardDashboardService : ICardDashboardService
     {
+        private static readonly TimeSpan LookupTtl = TimeSpan.FromHours(20);
+        private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
+
         private readonly ICardDashboardRepository _repo;
         private readonly ILogger<CardDashboardService> _logger;
+        private readonly IInMemoryCacheService? _cache;
 
         public CardDashboardService(
             ICardDashboardRepository repo,
-            ILogger<CardDashboardService> logger)
+            ILogger<CardDashboardService> logger,
+            IInMemoryCacheService? cache = null)
         {
             _repo   = repo;
             _logger = logger;
+            _cache  = cache;
         }
 
         // ── KPI ──────────────────────────────────────────────────────────────────
 
         public Task<KpiSummaryResponse> GetKpiAsync(DashboardFilterRequest filter)
-            => _repo.GetKpiSummaryAsync(filter);
+            => _cache is null
+                ? _repo.GetKpiSummaryAsync(filter)
+                : _cache.GetOrCreateAsync(
+                    CacheKeyBuilder.Build("oracle:data:carddash:kpi", filter),
+                    _ => _repo.GetKpiSummaryAsync(filter),
+                    DataTtl);
 
         // ── TREND + GROWTH-RATE FORECAST ─────────────────────────────────────────
 
-        public async Task<List<TrendPoint>> GetTrendWithForecastAsync(DashboardFilterRequest filter)
+        public Task<List<TrendPoint>> GetTrendWithForecastAsync(DashboardFilterRequest filter)
+            => _cache is null
+                ? ComputeTrendWithForecastAsync(filter)
+                : _cache.GetOrCreateAsync(
+                    CacheKeyBuilder.Build("oracle:data:carddash:trend", filter),
+                    _ => ComputeTrendWithForecastAsync(filter),
+                    DataTtl);
+
+        private async Task<List<TrendPoint>> ComputeTrendWithForecastAsync(DashboardFilterRequest filter)
         {
-            // 1. Real trend datasını repo-dan al
-            var trend = await _repo.GetTrendAsync(filter);
-
-            // 2. Proqnoz yalnız aylıq rejimdə və ən azı 2 nöqtə varsa hesablanır
-            if (filter.DateGrouping != DateGrouping.Monthly || trend.Count < 2)
-            {
-                _logger.LogInformation(
-                    "GrowthRate forecast atlandı: DateGrouping={G}, TrendCount={C}",
-                    filter.DateGrouping, trend.Count);
-                return trend;
-            }
-
             var endDate = filter.DateTo ?? DateTime.Today;
             var historyStart = new DateTime(endDate.Year, endDate.Month, 1).AddMonths(-24);
 
-            // İllik artım faizi üçün seçilmiş aralıq 24 aydan qısadırsa tarixçəni genişləndir
-            var historyTrend = (filter.DateFrom is null || filter.DateFrom.Value > historyStart)
-                ? await _repo.GetTrendAsync(new DashboardFilterRequest
+            var needsSeparateHistory =
+                filter.DateGrouping == DateGrouping.Monthly &&
+                ((filter.DateFrom is null && filter.DateTo is null) ||
+                 (filter.DateFrom is not null && filter.DateFrom.Value > historyStart));
+
+            List<TrendPoint> trend;
+            List<TrendPoint> historyTrend;
+
+            if (needsSeparateHistory)
+            {
+                var trendTask = _repo.GetTrendAsync(filter);
+                var historyTask = _repo.GetTrendAsync(new DashboardFilterRequest
                 {
                     DateFrom         = historyStart,
                     DateTo           = endDate,
@@ -60,8 +77,26 @@ namespace RMS.Application.Services.Oracle
                     OperationType    = filter.OperationType,
                     TokenStatus      = filter.TokenStatus,
                     IsContactless    = filter.IsContactless
-                })
-                : trend;
+                });
+
+                await Task.WhenAll(trendTask, historyTask);
+                trend = await trendTask;
+                historyTrend = await historyTask;
+            }
+            else
+            {
+                trend = await _repo.GetTrendAsync(filter);
+                historyTrend = trend;
+            }
+
+            // 2. Proqnoz yalnız aylıq rejimdə və ən azı 2 nöqtə varsa hesablanır
+            if (filter.DateGrouping != DateGrouping.Monthly || trend.Count < 2)
+            {
+                _logger.LogInformation(
+                    "GrowthRate forecast atlandı: DateGrouping={G}, TrendCount={C}",
+                    filter.DateGrouping, trend.Count);
+                return trend;
+            }
 
             var realHistory = historyTrend.Where(t => !t.IsForecast).ToList();
             if (realHistory.Count < 2)
@@ -111,20 +146,33 @@ namespace RMS.Application.Services.Oracle
 
         public Task<BreakdownResponse> GetBreakdownAsync(
             DashboardFilterRequest filter, BreakdownType type)
-            => _repo.GetBreakdownAsync(filter, type);
+            => _cache is null
+                ? _repo.GetBreakdownAsync(filter, type)
+                : _cache.GetOrCreateAsync(
+                    CacheKeyBuilder.Build("oracle:data:carddash:breakdown", filter, ("Type", type)),
+                    _ => _repo.GetBreakdownAsync(filter, type),
+                    DataTtl);
 
-        // ── FULL DASHBOARD (bütün widgetlər paralel) ─────────────────────────────
+        // ── FULL DASHBOARD (6 paralel sorğu) ─────────────────────────────────────
 
-        public async Task<DashboardResponse> GetFullDashboardAsync(DashboardFilterRequest filter)
+        public Task<DashboardResponse> GetFullDashboardAsync(DashboardFilterRequest filter)
+            => _cache is null
+                ? ComputeFullDashboardAsync(filter)
+                : _cache.GetOrCreateAsync(
+                    CacheKeyBuilder.Build("oracle:data:carddash:dashboard", filter),
+                    _ => ComputeFullDashboardAsync(filter),
+                    DataTtl);
+
+        private async Task<DashboardResponse> ComputeFullDashboardAsync(DashboardFilterRequest filter)
         {
-            var kpiTask   = _repo.GetKpiSummaryAsync(filter);
-            var prodTask  = _repo.GetBreakdownAsync(filter, BreakdownType.ProductType);
-            var psTask    = _repo.GetBreakdownAsync(filter, BreakdownType.PaymentSystem);
-            var ptTask    = _repo.GetBreakdownAsync(filter, BreakdownType.PaymentType);
-            var cnTask    = _repo.GetBreakdownAsync(filter, BreakdownType.CashNonCash);
+            var kpiTask   = GetKpiAsync(filter);
             var trendTask = GetTrendWithForecastAsync(filter);
+            var prodTask  = GetBreakdownAsync(filter, BreakdownType.ProductType);
+            var psTask    = GetBreakdownAsync(filter, BreakdownType.PaymentSystem);
+            var ptTask    = GetBreakdownAsync(filter, BreakdownType.PaymentType);
+            var cnTask    = GetBreakdownAsync(filter, BreakdownType.CashNonCash);
 
-            await Task.WhenAll(kpiTask, prodTask, psTask, ptTask, cnTask, trendTask);
+            await Task.WhenAll(kpiTask, trendTask, prodTask, psTask, ptTask, cnTask);
 
             return new DashboardResponse
             {
@@ -140,6 +188,12 @@ namespace RMS.Application.Services.Oracle
         // ── FILTER LOOKUPS ───────────────────────────────────────────────────────
 
         public Task<FilterLookupResponse> GetFilterLookupsAsync(CancellationToken ct = default)
-            => _repo.GetFilterLookupsAsync(ct);
+            => _cache is null
+                ? _repo.GetFilterLookupsAsync(ct)
+                : _cache.GetOrCreateAsync(
+                    "oracle:lookup:carddash:filters",
+                    token => _repo.GetFilterLookupsAsync(token),
+                    LookupTtl,
+                    ct);
     }
 }

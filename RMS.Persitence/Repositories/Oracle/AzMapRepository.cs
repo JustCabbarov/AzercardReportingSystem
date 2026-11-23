@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using Dapper;
 using Microsoft.Extensions.Configuration;
 using Oracle.ManagedDataAccess.Client;
@@ -11,16 +12,18 @@ namespace RMS.Persitence.Repositories.Oracle
     {
         private static List<string>? _cachedCities;
         private static DateTime _citiesExpiry = DateTime.MinValue;
-
-        private static List<string>? _cachedRegions;
-        private static DateTime _regionsExpiry = DateTime.MinValue;
+        private static readonly SemaphoreSlim _citiesLock = new(1, 1);
 
         private static List<string>? _cachedBanks;
         private static DateTime _banksExpiry = DateTime.MinValue;
+        private static readonly SemaphoreSlim _banksLock = new(1, 1);
 
-        private static readonly ConcurrentDictionary<string, (List<string> Values, DateTime Expiry)> _columnCache = new();
-        private static readonly HashSet<string> AllowedFilterColumns = new(StringComparer.OrdinalIgnoreCase)
-        {
+        private static readonly ConcurrentDictionary<string, (List<string> Values, DateTime Expiry)> _columnCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly SemaphoreSlim _columnWarmLock = new(1, 1);
+        private static volatile bool _groupingSetsSupported = true;
+
+        private static readonly string[] FilterColumnsOrder =
+        [
             "ACQUIRING_DEVICE_TYPE",
             "TRANS_GROUP",
             "OPERATION_TYPE",
@@ -31,18 +34,26 @@ namespace RMS.Persitence.Repositories.Oracle
             "SOURCE_BANK_NAME",
             "TARGET_CITY",
             "PAYMENT_SYSTEM",
-        };
+        ];
+
+        private static readonly HashSet<string> AllowedFilterColumns = new(FilterColumnsOrder, StringComparer.OrdinalIgnoreCase);
+
+        public static void ClearCache()
+        {
+            _citiesExpiry = DateTime.MinValue;
+            Volatile.Write(ref _cachedCities, null);
+            _banksExpiry = DateTime.MinValue;
+            Volatile.Write(ref _cachedBanks, null);
+            _columnCache.Clear();
+        }
 
         public AzMapRepository(IConfiguration configuration) : base(configuration) { }
 
-        private FilterBuilder BuildFilter(AzMapTransaction f)
+        private FilterBuilder BuildRawFilter(AzMapTransaction f)
         {
-            var canonExpr = NormalizeCitySql("COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY)");
             var fb = new FilterBuilder()
-                .AddString("m.BANK_NAME            = :BankName", "BankName", f.BankName)
-                .AddString($"{canonExpr}           = :SourceCity", "SourceCity", f.SourceCity)
-                .AddString($"{canonExpr}           = :SourceCityClean", "SourceCityClean", f.SourceCityClean)
-                .AddString("m.SOURCE_CITY_CATEGORY = :CityCategory", "CityCategory", f.SourceCityCategory)
+                .AddString("m.BANK_NAME             = :BankName", "BankName", f.BankName)
+                .AddString("m.SOURCE_CITY_CATEGORY  = :CityCategory", "CityCategory", f.SourceCityCategory)
                 .AddString("m.ACQUIRING_DEVICE_TYPE = :AcquiringDeviceType", "AcquiringDeviceType", f.AcquiringDeviceType)
                 .AddString("m.TRANS_GROUP           = :TransGroup", "TransGroup", f.TransGroup)
                 .AddString("m.OPERATION_TYPE        = :OperationType", "OperationType", f.OperationType)
@@ -51,20 +62,65 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddString("m.IS_ACQUIRING_CATEGORY = :IsAcquiringCategory", "IsAcquiringCategory", f.IsAcquiringCategory)
                 .AddString("m.TARGET_BANK_NAME      = :TargetBankName", "TargetBankName", f.TargetBankName)
                 .AddString("m.SOURCE_BANK_NAME      = :SourceBankName", "SourceBankName", f.SourceBankName)
-                .AddString($"{NormalizeCitySql("m.TARGET_CITY")} = :TargetCity", "TargetCity", f.TargetCity)
                 .AddString("m.PAYMENT_SYSTEM        = :PaymentSystem", "PaymentSystem", f.PaymentSystem)
                 .AddMonth("m.REPORT_MONTH", "Month",
                     f.ReportMonth == default ? null : f.ReportMonth);
 
             if (f.StartDate is not null)
-                fb.Add("m.REPORT_MONTH >= TRUNC(:StartDate, 'MM')", "StartDate",
+                fb.Add("m.REPORT_MONTH >= :StartDate", "StartDate",
                     new DateTime(f.StartDate.Value.Year, f.StartDate.Value.Month, 1));
 
             if (f.EndDate is not null)
-                fb.Add("m.REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
+                fb.Add("m.REPORT_MONTH <= :EndDate", "EndDate",
                     new DateTime(f.EndDate.Value.Year, f.EndDate.Value.Month, 1));
 
             return fb;
+        }
+
+        private (FilterBuilder Filter, List<string> PrefixCtes) BuildPagedFilter(AzMapTransaction f)
+        {
+            var fb = BuildRawFilter(f);
+            var ctes = new List<string>();
+            var hasSrc = !string.IsNullOrWhiteSpace(f.SourceCity);
+            var hasSrcClean = !string.IsNullOrWhiteSpace(f.SourceCityClean);
+            var hasTgt = !string.IsNullOrWhiteSpace(f.TargetCity);
+
+            if (hasSrc || hasSrcClean)
+            {
+                ctes.Add($"""
+                    src_city_raw AS (
+                        SELECT DISTINCT COALESCE(SOURCE_CITY_CLEAN, SOURCE_CITY) AS raw_val
+                        FROM pg_mv_req4_az_map
+                    ),
+                    src_city_map AS (
+                        SELECT NVL(raw_val, CHR(0)) AS match_key, {NormalizeCitySql("raw_val")} AS canon_val
+                        FROM src_city_raw
+                        WHERE ROWNUM > 0
+                    )
+                    """);
+
+                fb.AddString("NVL(COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY), CHR(0)) IN (SELECT match_key FROM src_city_map WHERE canon_val = :SourceCity AND ROWNUM > 0)", "SourceCity", f.SourceCity);
+                fb.AddString("NVL(COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY), CHR(0)) IN (SELECT match_key FROM src_city_map WHERE canon_val = :SourceCityClean AND ROWNUM > 0)", "SourceCityClean", f.SourceCityClean);
+            }
+
+            if (hasTgt)
+            {
+                ctes.Add($"""
+                    tgt_city_raw AS (
+                        SELECT DISTINCT TARGET_CITY AS raw_val
+                        FROM pg_mv_req4_az_map
+                    ),
+                    tgt_city_map AS (
+                        SELECT NVL(raw_val, CHR(0)) AS match_key, {NormalizeCitySql("raw_val")} AS canon_val
+                        FROM tgt_city_raw
+                        WHERE ROWNUM > 0
+                    )
+                    """);
+
+                fb.AddString("NVL(m.TARGET_CITY, CHR(0)) IN (SELECT match_key FROM tgt_city_map WHERE canon_val = :TargetCity AND ROWNUM > 0)", "TargetCity", f.TargetCity);
+            }
+
+            return (fb, ctes);
         }
 
         private static string NormalizeCitySql(string expr)
@@ -204,60 +260,58 @@ namespace RMS.Persitence.Repositories.Oracle
             PageRequest? pageReq = null,
             CancellationToken ct = default)
         {
-            var filter = BuildFilter(f);
-            var cityKeyFromMv = NormalizeCitySql("pm.SOURCE_CITY_CLEAN");
-            var innerPagingSql = pageReq is not null
-                ? "ORDER BY m.REPORT_MONTH DESC, m.TOTAL_AMOUNT DESC\n                    OFFSET :Offset ROWS FETCH NEXT :PageSize ROWS ONLY"
-                : string.Empty;
-
-            var sql = $"""
-                WITH paged_m AS (
-                    SELECT
-                        m.REPORT_MONTH,
-                        m.BANK_NAME,
-                        m.SOURCE_CITY,
-                        m.SOURCE_CITY_CLEAN,
-                        m.SOURCE_CITY_CATEGORY,
-                        m.TOTAL_AMOUNT,
-                        m.TOTAL_COUNT
-                    FROM pg_mv_req4_az_map m
-                    {filter.WhereClause}
-                    {innerPagingSql}
-                ),
-                {NormCitiesCte()}
-                SELECT
-                    pm.REPORT_MONTH         AS ReportMonth,
-                    pm.BANK_NAME            AS BankName,
-                    pm.SOURCE_CITY          AS SourceCity,
-                    pm.SOURCE_CITY_CLEAN    AS SourceCityClean,
-                    pm.SOURCE_CITY_CATEGORY AS SourceCityCategory,
-                    pm.TOTAL_AMOUNT         AS TotalAmount,
-                    pm.TOTAL_COUNT          AS TotalCount,
-                    c.latitude              AS Latitude,
-                    c.longitude             AS Longitude
-                FROM paged_m pm
-                LEFT JOIN norm_cities c
-                       ON pm.SOURCE_CITY_CLEAN IS NOT NULL
-                      AND c.norm_name = {cityKeyFromMv}
-                ORDER BY pm.REPORT_MONTH DESC, pm.TOTAL_AMOUNT DESC
-                """;
-
-            using var conn = CreateConnection();
-
             if (pageReq is null)
             {
-                var canonCitySql = NormalizeCitySql("COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY)");
+                var rawFilter = BuildRawFilter(f);
+                var postFilter = new FilterBuilder()
+                    .AddString("CANON_CITY = :SourceCity", "SourceCity", f.SourceCity)
+                    .AddString("CANON_CITY = :SourceCityClean", "SourceCityClean", f.SourceCityClean);
+
+                var hasTargetCity = !string.IsNullOrWhiteSpace(f.TargetCity);
+                if (hasTargetCity)
+                    postFilter.AddString("CANON_TARGET_CITY = :TargetCity", "TargetCity", f.TargetCity);
+
+                var allParams = new DynamicParameters(rawFilter.Parameters);
+                allParams.AddDynamicParams(postFilter.Parameters);
+
+                var targetCitySelect = hasTargetCity ? "m.TARGET_CITY AS RAW_TARGET_CITY," : string.Empty;
+                var targetCityGroupBy = hasTargetCity ? ",\n                            m.TARGET_CITY" : string.Empty;
+                var targetCityNorm = hasTargetCity ? $"{NormalizeCitySql("RAW_TARGET_CITY")} AS CANON_TARGET_CITY," : string.Empty;
+
+                var postWhere = string.IsNullOrEmpty(postFilter.WhereClause)
+                    ? "WHERE ROWNUM > 0"
+                    : $"{postFilter.WhereClause} AND ROWNUM > 0";
+
+                // Pre-aggregate MV rows before running NormalizeCitySql (~100-1000 rows instead of millions).
+                // WHERE ROWNUM > 0 prevents Oracle CBO view merging and predicate pushdown into raw_m.
                 var aggSql = $"""
-                    WITH base_m AS (
+                    WITH raw_m AS (
                         SELECT
-                            m.REPORT_MONTH,
-                            m.BANK_NAME,
-                            {canonCitySql}         AS CANON_CITY,
-                            m.SOURCE_CITY_CATEGORY,
-                            m.TOTAL_AMOUNT,
-                            m.TOTAL_COUNT
+                            MAX(m.REPORT_MONTH)                          AS REPORT_MONTH,
+                            m.BANK_NAME                                  AS BANK_NAME,
+                            COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY) AS RAW_CITY,
+                            m.SOURCE_CITY_CATEGORY                       AS SOURCE_CITY_CATEGORY,
+                            {targetCitySelect}
+                            SUM(m.TOTAL_AMOUNT)                          AS TOTAL_AMOUNT,
+                            SUM(m.TOTAL_COUNT)                           AS TOTAL_COUNT
                         FROM pg_mv_req4_az_map m
-                        {filter.WhereClause}
+                        {rawFilter.WhereClause}
+                        GROUP BY
+                            m.BANK_NAME,
+                            COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY),
+                            m.SOURCE_CITY_CATEGORY{targetCityGroupBy}
+                    ),
+                    norm_m AS (
+                        SELECT
+                            REPORT_MONTH,
+                            BANK_NAME,
+                            {NormalizeCitySql("RAW_CITY")} AS CANON_CITY,
+                            {targetCityNorm}
+                            SOURCE_CITY_CATEGORY,
+                            TOTAL_AMOUNT,
+                            TOTAL_COUNT
+                        FROM raw_m
+                        WHERE ROWNUM > 0
                     ),
                     agg_m AS (
                         SELECT
@@ -268,7 +322,8 @@ namespace RMS.Persitence.Repositories.Oracle
                             SOURCE_CITY_CATEGORY,
                             SUM(TOTAL_AMOUNT)      AS TOTAL_AMOUNT,
                             SUM(TOTAL_COUNT)       AS TOTAL_COUNT
-                        FROM base_m
+                        FROM norm_m
+                        {postWhere}
                         GROUP BY
                             BANK_NAME,
                             CANON_CITY,
@@ -292,8 +347,13 @@ namespace RMS.Persitence.Repositories.Oracle
                     ORDER BY am.TOTAL_AMOUNT DESC
                     """;
 
-                var allItems = (await conn.QueryAsync<AzMapTransaction>(
-                    new CommandDefinition(aggSql, filter.Parameters, cancellationToken: ct))).ToList();
+                using var aggConn = CreateOracleConnection();
+                var allItems = (await aggConn.QueryAsync<AzMapTransaction>(
+                    new CommandDefinition(
+                        aggSql,
+                        allParams,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct))).ToList();
 
                 return new PagedResult<AzMapTransaction>
                 {
@@ -304,22 +364,72 @@ namespace RMS.Persitence.Repositories.Oracle
                 };
             }
 
-            var countSql = $"SELECT COUNT(*) FROM pg_mv_req4_az_map m {filter.WhereClause}";
+            var (filter, prefixCtes) = BuildPagedFilter(f);
+            var ctePrefix = prefixCtes.Count > 0 ? string.Join(",\n", prefixCtes) + ",\n" : string.Empty;
+            var countPrefix = prefixCtes.Count > 0 ? "WITH " + string.Join(",\n", prefixCtes) + "\n" : string.Empty;
+            var cityKeyFromMv = NormalizeCitySql("pm.SOURCE_CITY_CLEAN");
+            var pagedSql = $"""
+                WITH {ctePrefix}paged_m AS (
+                    SELECT
+                        m.REPORT_MONTH,
+                        m.BANK_NAME,
+                        m.SOURCE_CITY,
+                        m.SOURCE_CITY_CLEAN,
+                        m.SOURCE_CITY_CATEGORY,
+                        m.TOTAL_AMOUNT,
+                        m.TOTAL_COUNT
+                    FROM pg_mv_req4_az_map m
+                    {filter.WhereClause}
+                    ORDER BY m.REPORT_MONTH DESC, m.TOTAL_AMOUNT DESC
+                    OFFSET :Offset ROWS FETCH NEXT :PageSize ROWS ONLY
+                ),
+                {NormCitiesCte()}
+                SELECT
+                    pm.REPORT_MONTH         AS ReportMonth,
+                    pm.BANK_NAME            AS BankName,
+                    pm.SOURCE_CITY          AS SourceCity,
+                    pm.SOURCE_CITY_CLEAN    AS SourceCityClean,
+                    pm.SOURCE_CITY_CATEGORY AS SourceCityCategory,
+                    pm.TOTAL_AMOUNT         AS TotalAmount,
+                    pm.TOTAL_COUNT          AS TotalCount,
+                    c.latitude              AS Latitude,
+                    c.longitude             AS Longitude
+                FROM paged_m pm
+                LEFT JOIN norm_cities c
+                       ON pm.SOURCE_CITY_CLEAN IS NOT NULL
+                      AND c.norm_name = {cityKeyFromMv}
+                ORDER BY pm.REPORT_MONTH DESC, pm.TOTAL_AMOUNT DESC
+                """;
+
+            var countSql = $"{countPrefix}SELECT COUNT(*) FROM pg_mv_req4_az_map m {filter.WhereClause}";
 
             var dynParam = new DynamicParameters(filter.Parameters);
             dynParam.Add("Offset", (pageReq.Page - 1) * pageReq.PageSize);
             dynParam.Add("PageSize", pageReq.PageSize);
 
-            var totalCount = await conn.ExecuteScalarAsync<int>(
-                new CommandDefinition(countSql, filter.Parameters, cancellationToken: ct));
+            using var countConn = CreateOracleConnection();
+            using var pageConn = CreateOracleConnection();
 
-            var items = await conn.QueryAsync<AzMapTransaction>(
-                new CommandDefinition(sql, dynParam, cancellationToken: ct));
+            var countTask = countConn.ExecuteScalarAsync<int>(
+                new CommandDefinition(
+                    countSql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct));
+
+            var itemsTask = pageConn.QueryAsync<AzMapTransaction>(
+                new CommandDefinition(
+                    pagedSql,
+                    dynParam,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct));
+
+            await Task.WhenAll(countTask, itemsTask);
 
             return new PagedResult<AzMapTransaction>
             {
-                Items = items,
-                TotalCount = totalCount,
+                Items = await itemsTask,
+                TotalCount = await countTask,
                 Page = pageReq.Page,
                 PageSize = pageReq.PageSize
             };
@@ -331,28 +441,46 @@ namespace RMS.Persitence.Repositories.Oracle
             DateTime? month,
             CancellationToken ct = default)
         {
-            var canonCitySql = NormalizeCitySql("COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY)");
-            var filter = new FilterBuilder()
-                .AddString("m.BANK_NAME   = :BankName", "BankName", bankName)
-                .AddString($"{canonCitySql} = :SourceCity", "SourceCity", sourceCity)
+            var rawFilter = new FilterBuilder()
+                .AddString("m.BANK_NAME = :BankName", "BankName", bankName)
                 .AddMonth("m.REPORT_MONTH", "Month", month);
 
-            // Əvvəlcə MV daxilində şəhər üzrə qruplaşdırılır (~70 sətir), yalnız ondan sonra cities ilə JOIN edilir
+            var hasSourceCity = !string.IsNullOrWhiteSpace(sourceCity);
+            var allParams = new DynamicParameters(rawFilter.Parameters);
+            if (hasSourceCity)
+                allParams.Add("SourceCity", sourceCity!.Trim());
+
+            var cityAggWhere = hasSourceCity
+                ? "WHERE CANON_CITY = :SourceCity AND ROWNUM > 0"
+                : "WHERE ROWNUM > 0";
+
+            // Collapse raw MV rows first (~100 rows), then run NormalizeCitySql and join cities.
+            // WHERE ROWNUM > 0 prevents Oracle CBO view merging and predicate pushdown into raw_m.
             var sql = $"""
-                WITH base_m AS (
+                WITH raw_m AS (
                     SELECT
-                        {canonCitySql} AS CANON_CITY,
-                        m.TOTAL_AMOUNT,
-                        m.TOTAL_COUNT
+                        COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY) AS RAW_CITY,
+                        SUM(m.TOTAL_AMOUNT)                          AS TOTAL_AMOUNT,
+                        SUM(m.TOTAL_COUNT)                           AS TOTAL_COUNT
                     FROM pg_mv_req4_az_map m
-                    {filter.WhereClause}
+                    {rawFilter.WhereClause}
+                    GROUP BY COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY)
+                ),
+                norm_m AS (
+                    SELECT
+                        {NormalizeCitySql("RAW_CITY")} AS CANON_CITY,
+                        TOTAL_AMOUNT,
+                        TOTAL_COUNT
+                    FROM raw_m
+                    WHERE ROWNUM > 0
                 ),
                 city_agg AS (
                     SELECT
                         CANON_CITY        AS SOURCE_CITY_CLEAN,
                         SUM(TOTAL_AMOUNT) AS TOTAL_AMOUNT,
                         SUM(TOTAL_COUNT)  AS TOTAL_COUNT
-                    FROM base_m
+                    FROM norm_m
+                    {cityAggWhere}
                     GROUP BY CANON_CITY
                 ),
                 {NormCitiesCte()}
@@ -369,9 +497,13 @@ namespace RMS.Persitence.Repositories.Oracle
                 WHERE c.latitude IS NOT NULL AND c.longitude IS NOT NULL
                 """;
 
-            using var conn = CreateConnection();
+            using var conn = CreateOracleConnection();
             return await conn.QueryAsync<AzMapTransaction>(
-                new CommandDefinition(sql, filter.Parameters, cancellationToken: ct));
+                new CommandDefinition(
+                    sql,
+                    allParams,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct));
         }
 
         public async Task<IEnumerable<string>> GetDistinctCitiesAsync(
@@ -380,26 +512,39 @@ namespace RMS.Persitence.Repositories.Oracle
             if (_cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
                 return _cachedCities;
 
-            var canonCitySql = NormalizeCitySql("RAW_CITY");
-            var sql = $"""
-                SELECT DISTINCT CITY_NAME FROM (
-                    SELECT {canonCitySql} AS CITY_NAME
-                    FROM (
-                        SELECT DISTINCT COALESCE(SOURCE_CITY_CLEAN, SOURCE_CITY) AS RAW_CITY
-                        FROM pg_mv_req4_az_map
-                        WHERE COALESCE(SOURCE_CITY_CLEAN, SOURCE_CITY) IS NOT NULL
-                    )
-                )
-                WHERE CITY_NAME != 'DIGER'
-                ORDER BY CITY_NAME
-                """;
-            using var conn = CreateConnection();
-            var list = (await conn.QueryAsync<string>(
-                new CommandDefinition(sql, cancellationToken: ct))).ToList();
+            await _citiesLock.WaitAsync(ct);
+            try
+            {
+                if (_cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
+                    return _cachedCities;
 
-            _cachedCities = list;
-            _citiesExpiry = DateTime.UtcNow.AddMinutes(30);
-            return list;
+                const string sql = """
+                    SELECT DISTINCT COALESCE(SOURCE_CITY_CLEAN, SOURCE_CITY) AS RAW_CITY
+                    FROM pg_mv_req4_az_map
+                    WHERE COALESCE(SOURCE_CITY_CLEAN, SOURCE_CITY) IS NOT NULL
+                    """;
+                using var conn = CreateOracleConnection();
+                var rawCities = await conn.QueryAsync<string>(
+                    new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct));
+
+                var list = rawCities
+                    .Select(NormalizeCity)
+                    .Where(x => x != "DIGER" && !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(x => x, StringComparer.Ordinal)
+                    .ToList();
+
+                _cachedCities = list;
+                _citiesExpiry = DateTime.UtcNow.AddMinutes(30);
+                return list;
+            }
+            finally
+            {
+                _citiesLock.Release();
+            }
         }
 
         public Task<IEnumerable<string>> GetDistinctRegionsAsync(
@@ -412,19 +557,275 @@ namespace RMS.Persitence.Repositories.Oracle
             if (_cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
                 return _cachedBanks;
 
-            const string sql = """
-                SELECT DISTINCT BANK_NAME
-                FROM pg_mv_req4_az_map
-                WHERE BANK_NAME IS NOT NULL
-                ORDER BY BANK_NAME
-                """;
-            using var conn = CreateConnection();
-            var list = (await conn.QueryAsync<string>(
-                new CommandDefinition(sql, cancellationToken: ct))).ToList();
+            await _banksLock.WaitAsync(ct);
+            try
+            {
+                if (_cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
+                    return _cachedBanks;
 
-            _cachedBanks = list;
-            _banksExpiry = DateTime.UtcNow.AddMinutes(30);
-            return list;
+                const string sql = """
+                    SELECT DISTINCT BANK_NAME
+                    FROM pg_mv_req4_az_map
+                    WHERE BANK_NAME IS NOT NULL
+                    ORDER BY BANK_NAME
+                    """;
+                using var conn = CreateOracleConnection();
+                var list = (await conn.QueryAsync<string>(
+                    new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct))).ToList();
+
+                _cachedBanks = list;
+                _banksExpiry = DateTime.UtcNow.AddMinutes(30);
+                return list;
+            }
+            finally
+            {
+                _banksLock.Release();
+            }
+        }
+
+        private sealed class DistinctColRow
+        {
+            public string Col_Key { get; set; } = "";
+            public string? Col_Val { get; set; }
+        }
+
+        private async Task<bool> TryWarmAllColumnsAsync(CancellationToken ct)
+        {
+            if (!_groupingSetsSupported)
+                return false;
+
+            await _columnWarmLock.WaitAsync(ct);
+            try
+            {
+                if (!_groupingSetsSupported)
+                    return false;
+
+                var now = DateTime.UtcNow;
+                var allCached = FilterColumnsOrder.All(col =>
+                    _columnCache.TryGetValue($"{col}:False", out var entry) && now < entry.Expiry);
+                if (allCached && _columnCache.TryGetValue("TARGET_CITY:True", out var cityEntry) && now < cityEntry.Expiry)
+                    return true;
+
+                const string sql = """
+                    SELECT
+                        CASE
+                            WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0 THEN 'ACQUIRING_DEVICE_TYPE'
+                            WHEN GROUPING(TRANS_GROUP) = 0           THEN 'TRANS_GROUP'
+                            WHEN GROUPING(OPERATION_TYPE) = 0        THEN 'OPERATION_TYPE'
+                            WHEN GROUPING(TOKEN_STATUS) = 0          THEN 'TOKEN_STATUS'
+                            WHEN GROUPING(MCC) = 0                   THEN 'MCC'
+                            WHEN GROUPING(IS_ACQUIRING_CATEGORY) = 0 THEN 'IS_ACQUIRING_CATEGORY'
+                            WHEN GROUPING(TARGET_BANK_NAME) = 0      THEN 'TARGET_BANK_NAME'
+                            WHEN GROUPING(SOURCE_BANK_NAME) = 0      THEN 'SOURCE_BANK_NAME'
+                            WHEN GROUPING(TARGET_CITY) = 0           THEN 'TARGET_CITY'
+                            WHEN GROUPING(PAYMENT_SYSTEM) = 0        THEN 'PAYMENT_SYSTEM'
+                        END AS Col_Key,
+                        CASE
+                            WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0 THEN TO_CHAR(ACQUIRING_DEVICE_TYPE)
+                            WHEN GROUPING(TRANS_GROUP) = 0           THEN TO_CHAR(TRANS_GROUP)
+                            WHEN GROUPING(OPERATION_TYPE) = 0        THEN TO_CHAR(OPERATION_TYPE)
+                            WHEN GROUPING(TOKEN_STATUS) = 0          THEN TO_CHAR(TOKEN_STATUS)
+                            WHEN GROUPING(MCC) = 0                   THEN TO_CHAR(MCC)
+                            WHEN GROUPING(IS_ACQUIRING_CATEGORY) = 0 THEN TO_CHAR(IS_ACQUIRING_CATEGORY)
+                            WHEN GROUPING(TARGET_BANK_NAME) = 0      THEN TO_CHAR(TARGET_BANK_NAME)
+                            WHEN GROUPING(SOURCE_BANK_NAME) = 0      THEN TO_CHAR(SOURCE_BANK_NAME)
+                            WHEN GROUPING(TARGET_CITY) = 0           THEN TO_CHAR(TARGET_CITY)
+                            WHEN GROUPING(PAYMENT_SYSTEM) = 0        THEN TO_CHAR(PAYMENT_SYSTEM)
+                        END AS Col_Val
+                    FROM pg_mv_req4_az_map
+                    GROUP BY GROUPING SETS (
+                        (ACQUIRING_DEVICE_TYPE),
+                        (TRANS_GROUP),
+                        (OPERATION_TYPE),
+                        (TOKEN_STATUS),
+                        (MCC),
+                        (IS_ACQUIRING_CATEGORY),
+                        (TARGET_BANK_NAME),
+                        (SOURCE_BANK_NAME),
+                        (TARGET_CITY),
+                        (PAYMENT_SYSTEM)
+                    )
+                    """;
+
+                using var conn = CreateOracleConnection();
+                var rows = (await conn.QueryAsync<DistinctColRow>(
+                    new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct))).ToList();
+
+                var expiry = DateTime.UtcNow.AddMinutes(30);
+                var grouped = rows
+                    .Where(r => !string.IsNullOrWhiteSpace(r.Col_Val))
+                    .GroupBy(r => r.Col_Key, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => g.Select(x => x.Col_Val!).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList(),
+                        StringComparer.OrdinalIgnoreCase);
+
+                foreach (var col in FilterColumnsOrder)
+                {
+                    var vals = grouped.TryGetValue(col, out var list) ? list : new List<string>();
+                    _columnCache[$"{col}:False"] = (vals, expiry);
+                }
+
+                var rawTargetCities = grouped.TryGetValue("TARGET_CITY", out var tc) ? tc : new List<string>();
+                var normCities = rawTargetCities
+                    .Select(NormalizeCity)
+                    .Where(x => x != "DIGER" && !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(x => x, StringComparer.Ordinal)
+                    .ToList();
+                _columnCache["TARGET_CITY:True"] = (normCities, expiry);
+
+                return true;
+            }
+            catch (OracleException ex) when (ex.Number == 904)
+            {
+                _groupingSetsSupported = false;
+                return false;
+            }
+            finally
+            {
+                _columnWarmLock.Release();
+            }
+        }
+
+        private static string NormalizeCity(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "DIGER";
+
+            var trimmed = raw.Trim().Replace("\u0307", "");
+            var chars = new char[trimmed.Length];
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                chars[i] = trimmed[i] switch
+                {
+                    'Ə' or 'ə' => 'E',
+                    'Ğ' or 'ğ' => 'G',
+                    'İ' or 'ı' => 'I',
+                    'Ö' or 'ö' => 'O',
+                    'Ş' or 'ş' => 'S',
+                    'Ü' or 'ü' => 'U',
+                    'Ç' or 'ç' => 'C',
+                    var c => char.ToUpperInvariant(c)
+                };
+            }
+            var u = new string(chars).Trim();
+            if (string.IsNullOrEmpty(u)) return "DIGER";
+
+            if (u.Contains("ORDUBAD")) return "ORDUBAD";
+            if (u.Contains("CULFA") || u.Contains("JULFA")) return "CULFA";
+            if (u.Contains("SERUR") || u.Contains("SHARUR")) return "SERUR";
+            if (u.Contains("SAHBUZ") || u.Contains("SHAHBUZ")) return "SAHBUZ";
+            if (u.Contains("BABEK")) return "BABEK";
+            if (u.Contains("KENGERLI") || u.Contains("KANGARLI")) return "KENGERLI";
+            if (u.Contains("SEDEREK") || u.Contains("SADARAK")) return "SEDEREK";
+            if (u.Contains("NAXCIVAN") || u.Contains("NAKHCHIVAN") || u.Contains("NAKHICHEVAN") || u.Contains("NAXCHIVAN")) return "NAXCIVAN";
+
+            if (u.Contains("QUBADLI") || u.Contains("GUBADLY")) return "QUBADLI";
+            if (u.Contains("QUBA") || u.Contains("GUBA")) return "QUBA";
+            if (u.Contains("QUSAR") || u.Contains("GUSAR")) return "QUSAR";
+            if (u.Contains("XACMAZ") || u.Contains("KHACHMAZ") || u.Contains("XACHMAZ") || u.Contains("XUDAT") || u.Contains("NABRAN")) return "XACMAZ";
+            if (u.Contains("SABRAN") || u.Contains("SHABRAN") || u.Contains("DEVECI") || u.Contains("DEVECHI")) return "SABRAN";
+            if (u.Contains("SIYEZEN") || u.Contains("SIYAZAN")) return "SIYEZEN";
+            if (u.Contains("XIZI") || u.Contains("KHIZI")) return "XIZI";
+
+            if (u.Contains("SUMQAYIT") || u.Contains("SUMGAYIT") || u.Contains("SUMGAIT") || u.Contains("SUMQAYT") || u.Contains("CORAT") ||
+                Regex.IsMatch(u, @"(^|[^A-Z0-9])AZ\s*50[0-9][0-9]([^0-9]|$)")) return "SUMQAYIT";
+            if (u.Contains("ABSERON") || u.Contains("ABSHERON") || u.Contains("XIRDALAN") || u.Contains("KHIRDALAN") || u.Contains("MASAZIR") || u.Contains("HOKMELI") || u.Contains("QOBU")) return "ABSERON";
+
+            if (u.Contains("GENCE") || u.Contains("GANJA") || u.Contains("GANCA") || u.Contains("KEPEZ") || u.Contains("KAPAZ") ||
+                Regex.IsMatch(u, @"(^|[^A-Z0-9])AZ\s*20[0-9][0-9]([^0-9]|$)")) return "GENCE";
+            if (u.Contains("NAFTALAN")) return "NAFTALAN";
+            if (u.Contains("GORANBOY")) return "GORANBOY";
+            if (u.Contains("GOYGOL") || u.Contains("GOYGEL") || u.Contains("XANLAR") || u.Contains("KHANLAR")) return "GOYGOL";
+            if (u.Contains("SAMUX") || u.Contains("SAMUKH")) return "SAMUX";
+            if (u.Contains("DASKESEN") || u.Contains("DASHKESEN") || u.Contains("DASHKASAN")) return "DASKESEN";
+            if (u.Contains("GEDEBEY") || u.Contains("GADABAY") || u.Contains("GADABEY")) return "GEDEBEY";
+            if (u.Contains("SEMKIR") || u.Contains("SHAMKIR") || u.Contains("SAMKIR")) return "SEMKIR";
+            if (u.Contains("TOVUZ")) return "TOVUZ";
+            if (u.Contains("AGSTAFA") || u.Contains("AGHSTAFA") || u.Contains("ASTAFA")) return "AGSTAFA";
+            if (u.Contains("QAZAX") || u.Contains("GAZAKH") || u.Contains("KAZAKH")) return "QAZAX";
+
+            if (u.Contains("BAKI") || u.Contains("BAKU") ||
+                u.Contains("BINAQADI") || u.Contains("BINAGADI") ||
+                u.Contains("YASAMAL") || u.Contains("XETAI") || u.Contains("KHATAI") || u.Contains("XATAI") ||
+                u.Contains("SABUNCU") || u.Contains("SABUNCHU") ||
+                u.Contains("SURAXANI") || u.Contains("SURAKHANI") ||
+                u.Contains("NERIMANOV") || u.Contains("NARIMANOV") ||
+                u.Contains("NESIMI") || u.Contains("NASIMI") ||
+                u.Contains("NIZAMI") ||
+                u.Contains("SEBAIL") || u.Contains("SABAIL") ||
+                u.Contains("QARADAG") || u.Contains("GARADAG") ||
+                u.Contains("XEZER") || u.Contains("KHAZAR") || u.Contains("XAZAR") ||
+                u.Contains("PIRALLAHI") ||
+                u.Contains("BAKIXANOV") || u.Contains("EHMEDLI") || u.Contains("AHMADLI") || u.Contains("AHMEDLI") ||
+                u.Contains("GUNESLI") || u.Contains("GUNASHLI") || u.Contains("HOVSAN") ||
+                u.Contains("LOKBATAN") || u.Contains("MERDEKAN") || u.Contains("MARDAKAN") ||
+                u.Contains("BUZOVNA") || u.Contains("BILGEH") || u.Contains("NARDARAN") ||
+                u.Contains("MASTAGA") || u.Contains("MASHTAGA") || u.Contains("ZABRAT") ||
+                u.Contains("RAMANA") || u.Contains("BADAMDAR") || u.Contains("BAYIL") ||
+                u.Contains("KESLE") || u.Contains("KESHLA") || u.Contains("BILECERI") || u.Contains("BILAJARI") ||
+                u.Contains("QARACUXUR") || u.Contains("EMIRCAN") || u.Contains("BULBULE") ||
+                u.Contains("SULUTEPE") || u.Contains("MEHEMMEDI") || u.Contains("MEHDIABAD") ||
+                u.Contains("TURKAN") || u.Contains("ZIRE") || u.Contains("SANGACAL") ||
+                Regex.IsMatch(u, @"(^|[^A-Z0-9])AZ\s*1[01][0-9][0-9]([^0-9]|$)")) return "BAKI";
+
+            if (u.Contains("SEKI") || u.Contains("SHAKI") || u.Contains("SAKI") || u.Contains("SHEKI") || u.Contains("NUXA") || u.Contains("GOYNUK")) return "SEKI";
+            if (u.Contains("QAX") || u.Contains("GAKH") || u.Contains("QAKH")) return "QAX";
+            if (u.Contains("ZAQATALA") || u.Contains("ZAGATALA")) return "ZAQATALA";
+            if (u.Contains("BALAKEN") || u.Contains("BALAKAN")) return "BALAKEN";
+            if (u.Contains("QEBELE") || u.Contains("GABALA") || u.Contains("QABALA") || u.Contains("QUTQASEN")) return "QEBELE";
+            if (u.Contains("OGUZ") || u.Contains("OGHUZ") || u.Contains("VARTASEN")) return "OGUZ";
+
+            if (u.Contains("ISMAYILLI") || u.Contains("ISMAYILI") || u.Contains("ISMAILI")) return "ISMAYILLI";
+            if (u.Contains("SAMAXI") || u.Contains("SHAMAKHI") || u.Contains("SHAMAKHA") || u.Contains("SAMAKHI") || u.Contains("GOYLER")) return "SAMAXI";
+            if (u.Contains("QOBUSTAN") || u.Contains("GOBUSTAN") || u.Contains("MEREZE")) return "QOBUSTAN";
+            if (u.Contains("AGSU") || u.Contains("AGHSU")) return "AGSU";
+
+            if (u.Contains("MINGECEVIR") || u.Contains("MINGACHEVIR") || u.Contains("MINGACEVIR") || u.Contains("MINGECHEVIR")) return "MINGECEVIR";
+            if (u.Contains("YEVLAX") || u.Contains("YEVLAKH")) return "YEVLAX";
+            if (u.Contains("GOYCAY") || u.Contains("GOYCHAY")) return "GOYCAY";
+            if (u.Contains("UCAR") || u.Contains("UJAR")) return "UCAR";
+            if (u.Contains("KURDEMIR") || u.Contains("KYURDAMIR") || u.Contains("KURDAMIR")) return "KURDEMIR";
+            if (u.Contains("ZERDAB") || u.Contains("ZARDAB")) return "ZERDAB";
+            if (u.Contains("AGDAS") || u.Contains("AGHDASH") || u.Contains("AGDASH")) return "AGDAS";
+            if (u.Contains("BERDE") || u.Contains("BARDA")) return "BERDE";
+            if (u.Contains("TERTER") || u.Contains("TARTAR") || u.Contains("MIRBESIR")) return "TERTER";
+            if (u.Contains("AGDAM") || u.Contains("AGHDAM") || u.Contains("QUZANLI")) return "AGDAM";
+            if (u.Contains("AGCABEDI") || u.Contains("AGJABADI") || u.Contains("AGCABADI") || u.Contains("AGHCABEDI")) return "AGCABEDI";
+            if (u.Contains("BEYLEQAN") || u.Contains("BEYLAGAN") || u.Contains("JDANOV")) return "BEYLEQAN";
+            if (u.Contains("IMISLI") || u.Contains("IMISHLI")) return "IMISLI";
+            if (u.Contains("SAATLI")) return "SAATLI";
+            if (u.Contains("SABIRABAD")) return "SABIRABAD";
+            if (u.Contains("HACIQABUL") || u.Contains("HAJIGABUL") || u.Contains("QAZI-MEMMED") || u.Contains("QAZIMEMMED")) return "HACIQABUL";
+            if (u.Contains("SIRVAN") || u.Contains("SHIRVAN") || u.Contains("ELI-BAYRAMLI") || u.Contains("ELIBAYRAMLI") || u.Contains("ALI-BAYRAMLI") || u.Contains("ALIBAYRAMLI")) return "SIRVAN";
+            if (u.Contains("SALYAN")) return "SALYAN";
+            if (u.Contains("NEFTCALA") || u.Contains("NEFTCHALA")) return "NEFTCALA";
+            if (u.Contains("BILESUVAR") || u.Contains("BILASUVAR")) return "BILESUVAR";
+
+            if (u.Contains("CELILABAD") || u.Contains("JALILABAD") || u.Contains("ASTRAXAN-BAZAR")) return "CELILABAD";
+            if (u.Contains("MASALLI")) return "MASALLI";
+            if (u.Contains("YARDIMLI")) return "YARDIMLI";
+            if (u.Contains("LERIK")) return "LERIK";
+            if (u.Contains("LENKERAN") || u.Contains("LANKARAN") || u.Contains("LENKORAN") || u.Contains("PORT-ILIC") || u.Contains("LIMAN")) return "LENKERAN";
+            if (u.Contains("ASTARA")) return "ASTARA";
+
+            if (u.Contains("SUSA") || u.Contains("SHUSHA")) return "SUSA";
+            if (u.Contains("XANKENDI") || u.Contains("KHANKENDI")) return "XANKENDI";
+            if (u.Contains("XOCALI") || u.Contains("KHOJALY")) return "XOCALI";
+            if (u.Contains("XOCAVEND") || u.Contains("XOCAVAND") || u.Contains("KHOJAVEND")) return "XOCAVEND";
+            if (u.Contains("KELBECER") || u.Contains("KALBAJAR")) return "KELBECER";
+            if (u.Contains("LACIN") || u.Contains("LACHIN")) return "LACIN";
+            if (u.Contains("ZENGILAN") || u.Contains("ZANGILAN")) return "ZENGILAN";
+            if (u.Contains("CEBRAYIL") || u.Contains("JABRAYIL")) return "CEBRAYIL";
+            if (u.Contains("FUZULI") || u.Contains("FIZULI") || u.Contains("FUZUL ") || u.Contains("HORADIZ")) return "FUZULI";
+
+            return "DIGER";
         }
 
         public async Task<IEnumerable<string>> GetDistinctColumnValuesAsync(
@@ -439,47 +840,48 @@ namespace RMS.Persitence.Repositories.Oracle
             if (_columnCache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow < cached.Expiry)
                 return cached.Values;
 
-            string sql;
-            if (normalizeCity)
+            if (await TryWarmAllColumnsAsync(ct) &&
+                _columnCache.TryGetValue(cacheKey, out cached) &&
+                DateTime.UtcNow < cached.Expiry)
             {
-                var canonSql = NormalizeCitySql("RAW_VAL");
-                sql = $"""
-                    SELECT DISTINCT VAL FROM (
-                        SELECT {canonSql} AS VAL
-                        FROM (
-                            SELECT DISTINCT {columnName} AS RAW_VAL
-                            FROM pg_mv_req4_az_map
-                            WHERE {columnName} IS NOT NULL
-                        )
-                    )
-                    WHERE VAL != 'DIGER'
-                    ORDER BY VAL
-                    """;
+                return cached.Values;
             }
-            else
-            {
-                sql = $"""
-                    SELECT DISTINCT TO_CHAR({columnName}) AS VAL
-                    FROM pg_mv_req4_az_map
-                    WHERE {columnName} IS NOT NULL
-                    ORDER BY VAL
-                    """;
-            }
+
+            var sql = $"""
+                SELECT DISTINCT TO_CHAR({columnName}) AS VAL
+                FROM pg_mv_req4_az_map
+                WHERE {columnName} IS NOT NULL
+                ORDER BY VAL
+                """;
 
             try
             {
-                using var conn = CreateConnection();
-                var list = (await conn.QueryAsync<string>(
-                    new CommandDefinition(sql, cancellationToken: ct)))
-                    .Where(x => !string.IsNullOrWhiteSpace(x))
-                    .ToList();
+                using var conn = CreateOracleConnection();
+                var rawValues = await conn.QueryAsync<string>(
+                    new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct));
+
+                var list = normalizeCity
+                    ? rawValues
+                        .Select(NormalizeCity)
+                        .Where(x => x != "DIGER" && !string.IsNullOrWhiteSpace(x))
+                        .Distinct(StringComparer.Ordinal)
+                        .OrderBy(x => x, StringComparer.Ordinal)
+                        .ToList()
+                    : rawValues
+                        .Where(x => !string.IsNullOrWhiteSpace(x))
+                        .ToList();
 
                 _columnCache[cacheKey] = (list, DateTime.UtcNow.AddMinutes(30));
                 return list;
             }
             catch (OracleException ex) when (ex.Number == 904)
             {
-                return Array.Empty<string>();
+                var empty = new List<string>();
+                _columnCache[cacheKey] = (empty, DateTime.UtcNow.AddMinutes(30));
+                return empty;
             }
         }
     }

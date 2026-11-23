@@ -14,11 +14,12 @@ namespace RMS.Persistence.Repositories.Cards
 
         public CardPortfolioRepository(IConfiguration config)
         {
-            _connStr = config.GetConnectionString("OracleConnection")
+            var raw = config.GetConnectionString("OracleConnection")
                 ?? config.GetConnectionString("PostgreSqlConnection")!;
+            _connStr = OracleConnectionFactory.NormalizeConnectionString(raw);
         }
 
-        private OracleConnection Connect() => new(_connStr);
+        private OracleConnection Connect() => OracleConnectionFactory.Create(_connStr);
 
         private static readonly HashSet<string> AllowedDimensions = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -78,16 +79,27 @@ namespace RMS.Persistence.Repositories.Cards
             dynParams.Add("PageSize", pageReq.PageSize);
             dynParams.Add("Offset", (pageReq.Page - 1) * pageReq.PageSize);
 
-            using var db = Connect();
-            var total = await db.ExecuteScalarAsync<int>(
-                new CommandDefinition(countSql, parameters, cancellationToken: ct));
-            var items = await db.QueryAsync<T>(
-                new CommandDefinition(dataSql, dynParams, cancellationToken: ct));
+            using var countDb = Connect();
+            using var dataDb = Connect();
+            var totalTask = countDb.ExecuteScalarAsync<int>(
+                new CommandDefinition(
+                    countSql,
+                    parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct));
+            var itemsTask = dataDb.QueryAsync<T>(
+                new CommandDefinition(
+                    dataSql,
+                    dynParams,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct));
+
+            await Task.WhenAll(totalTask, itemsTask);
 
             return new PagedResult<T>
             {
-                Items = items,
-                TotalCount = total,
+                Items = await itemsTask,
+                TotalCount = await totalTask,
                 Page = pageReq.Page,
                 PageSize = pageReq.PageSize
             };
@@ -95,59 +107,86 @@ namespace RMS.Persistence.Repositories.Cards
 
         private static FilterOptionsResponse? _cachedFilterOptions;
         private static DateTime _filterOptionsCacheExpiry = DateTime.MinValue;
+        private static readonly SemaphoreSlim _filterOptionsLock = new(1, 1);
+
+        public static void ClearCache()
+        {
+            _filterOptionsCacheExpiry = DateTime.MinValue;
+            Volatile.Write(ref _cachedFilterOptions, null);
+        }
 
         // ─────────────────────────────────────────────
-        // FILTER OPTIONS
+        // FILTER OPTIONS (Parallel SELECT DISTINCT per column)
         // ─────────────────────────────────────────────
         public async Task<FilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default)
         {
             if (_cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
                 return _cachedFilterOptions;
 
-            using var db = Connect();
-            await db.OpenAsync(ct);
-
-            async Task<List<string>> QueryDistinctAsync(string col)
+            await _filterOptionsLock.WaitAsync(ct);
+            try
             {
-                return (await db.QueryAsync<string>(new CommandDefinition(
-                    $"SELECT DISTINCT {col} FROM mv_card_portfolio WHERE {col} IS NOT NULL ORDER BY {col}",
-                    commandTimeout: 30,
-                    cancellationToken: ct))).ToList();
+                if (_cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
+                    return _cachedFilterOptions;
+
+                async Task<List<string>> QueryDistinctAsync(string col)
+                {
+                    using var db = Connect();
+                    return (await db.QueryAsync<string>(new CommandDefinition(
+                        $"SELECT DISTINCT {col} FROM mv_card_portfolio WHERE {col} IS NOT NULL ORDER BY {col}",
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct))).ToList();
+                }
+
+                async Task<(DateTime min_month, DateTime max_month)> QueryMinMaxAsync()
+                {
+                    using var db = Connect();
+                    return await db.QuerySingleAsync<(DateTime min_month, DateTime max_month)>(new CommandDefinition(
+                        "SELECT MIN(report_month) AS min_month, MAX(report_month) AS max_month FROM mv_card_portfolio",
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct));
+                }
+
+                var minMaxTask       = QueryMinMaxAsync();
+                var banksTask        = QueryDistinctAsync("bank_name");
+                var regionsTask      = QueryDistinctAsync("region_name");
+                var schemesTask      = QueryDistinctAsync("payment_scheme");
+                var productTypesTask = QueryDistinctAsync("product_type");
+                var contactlessTask  = QueryDistinctAsync("contactless_status");
+                var expStatusesTask  = QueryDistinctAsync("exp_status");
+                var status3DsTask    = QueryDistinctAsync("status_3d");
+                var currenciesTask   = QueryDistinctAsync("base_currency_name");
+                var cardProductsTask = QueryDistinctAsync("card_product_name");
+
+                await Task.WhenAll(
+                    minMaxTask, banksTask, regionsTask, schemesTask, productTypesTask,
+                    contactlessTask, expStatusesTask, status3DsTask, currenciesTask, cardProductsTask);
+
+                var minMax = await minMaxTask;
+
+                var response = new FilterOptionsResponse
+                {
+                    Banks               = await banksTask,
+                    Regions             = await regionsTask,
+                    PaymentSchemes      = await schemesTask,
+                    ProductTypes        = await productTypesTask,
+                    ContactlessStatuses = await contactlessTask,
+                    ExpStatuses         = await expStatusesTask,
+                    Status3Ds           = await status3DsTask,
+                    Currencies          = await currenciesTask,
+                    CardProducts        = await cardProductsTask,
+                    MinMonth            = minMax.min_month,
+                    MaxMonth            = minMax.max_month
+                };
+
+                _cachedFilterOptions = response;
+                _filterOptionsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                return response;
             }
-
-            var minMax = await db.QuerySingleAsync<(DateTime min_month, DateTime max_month)>(new CommandDefinition(
-                "SELECT MIN(report_month) AS min_month, MAX(report_month) AS max_month FROM mv_card_portfolio",
-                commandTimeout: 30,
-                cancellationToken: ct));
-
-            var banks        = await QueryDistinctAsync("bank_name");
-            var regions      = await QueryDistinctAsync("region_name");
-            var schemes      = await QueryDistinctAsync("payment_scheme");
-            var productTypes = await QueryDistinctAsync("product_type");
-            var contactless  = await QueryDistinctAsync("contactless_status");
-            var expStatuses  = await QueryDistinctAsync("exp_status");
-            var status3Ds    = await QueryDistinctAsync("status_3d");
-            var currencies   = await QueryDistinctAsync("base_currency_name");
-            var cardProducts = await QueryDistinctAsync("card_product_name");
-
-            var response = new FilterOptionsResponse
+            finally
             {
-                Banks               = banks,
-                Regions             = regions,
-                PaymentSchemes      = schemes,
-                ProductTypes        = productTypes,
-                ContactlessStatuses = contactless,
-                ExpStatuses         = expStatuses,
-                Status3Ds           = status3Ds,
-                Currencies          = currencies,
-                CardProducts        = cardProducts,
-                MinMonth            = minMax.min_month,
-                MaxMonth            = minMax.max_month
-            };
-
-            _cachedFilterOptions = response;
-            _filterOptionsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
-            return response;
+                _filterOptionsLock.Release();
+            }
         }
 
         // ─────────────────────────────────────────────
@@ -197,16 +236,12 @@ namespace RMS.Persistence.Repositories.Cards
                     throw new ArgumentException($"Namelum dimension: {dimension}");
 
                 sql = $"""
-                    WITH filtered_data AS (
-                        SELECT *
-                        FROM mv_card_portfolio m
-                        {filter.WhereClause}
-                    ),
-                    grouped_data AS (
+                    WITH grouped_data AS (
                         SELECT
                             {dim}            AS payment_scheme,
                             SUM(total_cards) AS total_cards
-                        FROM filtered_data
+                        FROM mv_card_portfolio m
+                        {filter.WhereClause}
                         GROUP BY {dim}
                     )
                     SELECT

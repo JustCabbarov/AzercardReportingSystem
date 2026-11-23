@@ -1,6 +1,7 @@
 using Application.Profiles;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -16,6 +17,7 @@ using RMS.Presentation.BackgroundServices;
 using RMS.Presentation.Caching;
 using RMS.Presentation.ExceptionHandler;
 using Serilog;
+using System.IO.Compression;
 using System.Text;
 
 namespace RMS.Presentation
@@ -47,6 +49,22 @@ namespace RMS.Presentation
             // CONTROLLERS
             builder.Services.AddControllers();
             builder.Services.AddEndpointsApiExplorer();
+
+            // RESPONSE COMPRESSION (Brotli + Gzip for large analytics & map JSON payloads)
+            builder.Services.AddResponseCompression(options =>
+            {
+                options.EnableForHttps = true;
+                options.Providers.Add<BrotliCompressionProvider>();
+                options.Providers.Add<GzipCompressionProvider>();
+            });
+            builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
+            {
+                options.Level = CompressionLevel.Fastest;
+            });
+            builder.Services.Configure<GzipCompressionProviderOptions>(options =>
+            {
+                options.Level = CompressionLevel.Fastest;
+            });
 
             // IN-MEMORY OUTPUT CACHE (Oracle BI queries, 600M-row optimization)
             var cacheSection = builder.Configuration.GetSection(InMemoryCacheOptions.SectionName);
@@ -158,6 +176,10 @@ namespace RMS.Presentation
 
             var app = builder.Build();
 
+            app.Services
+                .GetRequiredService<RMS.Application.Caching.IInMemoryCacheService>()
+                .RegisterClearHook(RMS.Persitence.Repositories.Oracle.OracleRepositoryBase.ClearAllStaticCaches);
+
             app.UseExceptionHandler();
 
             app.UseSwagger();
@@ -168,6 +190,7 @@ namespace RMS.Presentation
             app.UseCors("cors");
             app.UseAuthentication();
             app.UseAuthorization();
+            app.UseResponseCompression();
             app.UseOutputCache();
 
             app.MapControllers();

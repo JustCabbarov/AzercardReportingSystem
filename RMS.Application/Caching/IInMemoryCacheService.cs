@@ -10,6 +10,7 @@ public interface IInMemoryCacheService
 
     void Remove(string key);
     void Clear();
+    void RegisterClearHook(Action hook);
     InMemoryCacheStats GetStats();
 }
 

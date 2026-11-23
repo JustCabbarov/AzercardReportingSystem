@@ -12,11 +12,12 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public TransactionDetailedRepository(IConfiguration config)
         {
-            _connStr = config.GetConnectionString("OracleConnection")
+            var raw = config.GetConnectionString("OracleConnection")
                 ?? config.GetConnectionString("PostgreSqlConnection")!;
+            _connStr = OracleConnectionFactory.NormalizeConnectionString(raw);
         }
 
-        private OracleConnection Connect() => new(_connStr);
+        private OracleConnection Connect() => OracleConnectionFactory.Create(_connStr);
 
         // =============================================
         // 1. KPI + Issuing Category + Target Bank bölgüsü
@@ -24,8 +25,8 @@ namespace RMS.Persitence.Repositories.Oracle
         public async Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter)
         {
             var builder = BuildFilters(filter);
-
             var measureCol = GetMeasureColumn(filter.Measure);
+
             var where = builder.WhereClause;
             var param = builder.Parameters;
 
@@ -60,8 +61,10 @@ namespace RMS.Persitence.Repositories.Oracle
 
             using var con1 = Connect();
             using var con2 = Connect();
-            var catTask = con1.QueryAsync<DistributionRaw>(catSql, param);
-            var targetTask = con2.QueryAsync<DistributionRaw>(targetSql, targetBuilder.Parameters);
+            var catTask = con1.QueryAsync<DistributionRaw>(new CommandDefinition(
+                catSql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds));
+            var targetTask = con2.QueryAsync<DistributionRaw>(new CommandDefinition(
+                targetSql, targetBuilder.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds));
             await Task.WhenAll(catTask, targetTask);
 
             var categories = (await catTask).Select(r => new CategoryDistributionDto

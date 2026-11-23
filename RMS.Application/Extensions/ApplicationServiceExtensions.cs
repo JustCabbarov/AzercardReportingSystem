@@ -24,7 +24,7 @@ namespace RMS.Application.Extensions
         {
             services.AddMemoryCache(options =>
             {
-                options.SizeLimit = 10_000;
+                options.SizeLimit = 50_000;
             });
             services.AddSingleton<IInMemoryCacheService, InMemoryCacheService>();
 

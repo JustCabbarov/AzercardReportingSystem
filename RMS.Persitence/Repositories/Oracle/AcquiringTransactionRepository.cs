@@ -15,14 +15,16 @@ namespace RMS.Persitence.Repositories.Oracle
     public class AcquiringDeviceRepository : IAcquiringDeviceRepository
     {
         private readonly string _connStr;
+        private static readonly SemaphoreSlim _filterOptionsLock = new(1, 1);
 
         public AcquiringDeviceRepository(IConfiguration config)
         {
-            _connStr = config.GetConnectionString("OracleConnection")
+            var raw = config.GetConnectionString("OracleConnection")
                 ?? config.GetConnectionString("PostgreSqlConnection")!;
+            _connStr = OracleConnectionFactory.NormalizeConnectionString(raw);
         }
 
-        private OracleConnection Connect() => new(_connStr);
+        private OracleConnection Connect() => OracleConnectionFactory.Create(_connStr);
 
         private static readonly HashSet<string> AllowedDimensions =
             new(StringComparer.OrdinalIgnoreCase)
@@ -75,6 +77,12 @@ namespace RMS.Persitence.Repositories.Oracle
         private static AcquiringFilterOptionsResponse? _cachedFilterOptions;
         private static DateTime _filterOptionsCacheExpiry = DateTime.MinValue;
 
+        public static void ClearCache()
+        {
+            _filterOptionsCacheExpiry = DateTime.MinValue;
+            Volatile.Write(ref _cachedFilterOptions, null);
+        }
+
         private sealed class FilterOptionRow
         {
             public string Col_Key { get; set; } = "";
@@ -91,98 +99,109 @@ namespace RMS.Persitence.Repositories.Oracle
             if (_cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
                 return _cachedFilterOptions;
 
-            const string sql = """
-                SELECT
-                    CASE
-                        WHEN GROUPING(acquiring_device_type_calc) = 0 THEN 'device'
-                        WHEN GROUPING(trans_group) = 0                THEN 'trans'
-                        WHEN GROUPING(operation_type) = 0             THEN 'op'
-                        WHEN GROUPING(token_status) = 0               THEN 'token'
-                        WHEN GROUPING(mcc) = 0                        THEN 'mcc'
-                        WHEN GROUPING(is_acquiring_category) = 0      THEN 'acq_cat'
-                        WHEN GROUPING(target_bank_name) = 0           THEN 'tgt_bank'
-                        WHEN GROUPING(source_bank_name) = 0           THEN 'src_bank'
-                        WHEN GROUPING(target_city) = 0                THEN 'tgt_city'
-                        WHEN GROUPING(payment_system) = 0             THEN 'pay_sys'
-                        WHEN GROUPING(is_contactless) = 0             THEN 'contactless'
-                        ELSE 'minmax'
-                    END AS col_key,
-                    CASE
-                        WHEN GROUPING(acquiring_device_type_calc) = 0 THEN TO_CHAR(acquiring_device_type_calc)
-                        WHEN GROUPING(trans_group) = 0                THEN TO_CHAR(trans_group)
-                        WHEN GROUPING(operation_type) = 0             THEN TO_CHAR(operation_type)
-                        WHEN GROUPING(token_status) = 0               THEN TO_CHAR(token_status)
-                        WHEN GROUPING(mcc) = 0                        THEN TO_CHAR(mcc)
-                        WHEN GROUPING(is_acquiring_category) = 0      THEN TO_CHAR(is_acquiring_category)
-                        WHEN GROUPING(target_bank_name) = 0           THEN TO_CHAR(target_bank_name)
-                        WHEN GROUPING(source_bank_name) = 0           THEN TO_CHAR(source_bank_name)
-                        WHEN GROUPING(target_city) = 0                THEN TO_CHAR(target_city)
-                        WHEN GROUPING(payment_system) = 0             THEN TO_CHAR(payment_system)
-                        WHEN GROUPING(is_contactless) = 0             THEN TO_CHAR(is_contactless)
-                        ELSE NULL
-                    END AS col_val,
-                    CASE WHEN GROUPING_ID(
-                        acquiring_device_type_calc, trans_group, operation_type, token_status,
-                        mcc, is_acquiring_category, target_bank_name, source_bank_name,
-                        target_city, payment_system, is_contactless) = 2047 THEN MIN(report_date) END AS min_date,
-                    CASE WHEN GROUPING_ID(
-                        acquiring_device_type_calc, trans_group, operation_type, token_status,
-                        mcc, is_acquiring_category, target_bank_name, source_bank_name,
-                        target_city, payment_system, is_contactless) = 2047 THEN MAX(report_date) END AS max_date
-                FROM mv_acquiring_device_transaction
-                GROUP BY GROUPING SETS (
-                    (acquiring_device_type_calc),
-                    (trans_group),
-                    (operation_type),
-                    (token_status),
-                    (mcc),
-                    (is_acquiring_category),
-                    (target_bank_name),
-                    (source_bank_name),
-                    (target_city),
-                    (payment_system),
-                    (is_contactless),
-                    ()
-                )
-                """;
-
-            using var db = Connect();
-            await db.OpenAsync(ct);
-
-            var rows = (await db.QueryAsync<FilterOptionRow>(new CommandDefinition(
-                sql,
-                commandTimeout: 60,
-                cancellationToken: ct))).ToList();
-
-            List<string> Pick(string key) => rows
-                .Where(r => r.Col_Key == key && !string.IsNullOrEmpty(r.Col_Val))
-                .Select(r => r.Col_Val!)
-                .Distinct()
-                .OrderBy(v => v, StringComparer.Ordinal)
-                .ToList();
-
-            var minmax = rows.FirstOrDefault(r => r.Col_Key == "minmax");
-
-            var response = new AcquiringFilterOptionsResponse
+            await _filterOptionsLock.WaitAsync(ct);
+            try
             {
-                AcquiringDeviceTypes = Pick("device"),
-                TransGroups          = Pick("trans"),
-                OperationTypes       = Pick("op"),
-                TokenStatuses        = Pick("token"),
-                Mccs                 = Pick("mcc"),
-                AcquiringCategories  = Pick("acq_cat"),
-                TargetBanks          = Pick("tgt_bank"),
-                SourceBanks          = Pick("src_bank"),
-                TargetCities         = Pick("tgt_city"),
-                PaymentSystems       = Pick("pay_sys"),
-                ContactlessStatuses  = Pick("contactless"),
-                MinDate              = minmax?.Min_Date ?? DateTime.MinValue,
-                MaxDate              = minmax?.Max_Date ?? DateTime.MinValue,
-            };
+                if (_cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
+                    return _cachedFilterOptions;
 
-            _cachedFilterOptions = response;
-            _filterOptionsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
-            return response;
+                const string sql = """
+                    SELECT
+                        CASE
+                            WHEN GROUPING(acquiring_device_type_calc) = 0 THEN 'device'
+                            WHEN GROUPING(trans_group) = 0                THEN 'trans'
+                            WHEN GROUPING(operation_type) = 0             THEN 'op'
+                            WHEN GROUPING(token_status) = 0               THEN 'token'
+                            WHEN GROUPING(mcc) = 0                        THEN 'mcc'
+                            WHEN GROUPING(is_acquiring_category) = 0      THEN 'acq_cat'
+                            WHEN GROUPING(target_bank_name) = 0           THEN 'tgt_bank'
+                            WHEN GROUPING(source_bank_name) = 0           THEN 'src_bank'
+                            WHEN GROUPING(target_city) = 0                THEN 'tgt_city'
+                            WHEN GROUPING(payment_system) = 0             THEN 'pay_sys'
+                            WHEN GROUPING(is_contactless) = 0             THEN 'contactless'
+                            ELSE 'minmax'
+                        END AS col_key,
+                        CASE
+                            WHEN GROUPING(acquiring_device_type_calc) = 0 THEN TO_CHAR(acquiring_device_type_calc)
+                            WHEN GROUPING(trans_group) = 0                THEN TO_CHAR(trans_group)
+                            WHEN GROUPING(operation_type) = 0             THEN TO_CHAR(operation_type)
+                            WHEN GROUPING(token_status) = 0               THEN TO_CHAR(token_status)
+                            WHEN GROUPING(mcc) = 0                        THEN TO_CHAR(mcc)
+                            WHEN GROUPING(is_acquiring_category) = 0      THEN TO_CHAR(is_acquiring_category)
+                            WHEN GROUPING(target_bank_name) = 0           THEN TO_CHAR(target_bank_name)
+                            WHEN GROUPING(source_bank_name) = 0           THEN TO_CHAR(source_bank_name)
+                            WHEN GROUPING(target_city) = 0                THEN TO_CHAR(target_city)
+                            WHEN GROUPING(payment_system) = 0             THEN TO_CHAR(payment_system)
+                            WHEN GROUPING(is_contactless) = 0             THEN TO_CHAR(is_contactless)
+                            ELSE NULL
+                        END AS col_val,
+                        CASE WHEN GROUPING_ID(
+                            acquiring_device_type_calc, trans_group, operation_type, token_status,
+                            mcc, is_acquiring_category, target_bank_name, source_bank_name,
+                            target_city, payment_system, is_contactless) = 2047 THEN MIN(report_date) END AS min_date,
+                        CASE WHEN GROUPING_ID(
+                            acquiring_device_type_calc, trans_group, operation_type, token_status,
+                            mcc, is_acquiring_category, target_bank_name, source_bank_name,
+                            target_city, payment_system, is_contactless) = 2047 THEN MAX(report_date) END AS max_date
+                    FROM mv_acquiring_device_transaction
+                    GROUP BY GROUPING SETS (
+                        (acquiring_device_type_calc),
+                        (trans_group),
+                        (operation_type),
+                        (token_status),
+                        (mcc),
+                        (is_acquiring_category),
+                        (target_bank_name),
+                        (source_bank_name),
+                        (target_city),
+                        (payment_system),
+                        (is_contactless),
+                        ()
+                    )
+                    """;
+
+                using var db = Connect();
+                await db.OpenAsync(ct);
+
+                var rows = (await db.QueryAsync<FilterOptionRow>(new CommandDefinition(
+                    sql,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct))).ToList();
+
+                List<string> Pick(string key) => rows
+                    .Where(r => r.Col_Key == key && !string.IsNullOrEmpty(r.Col_Val))
+                    .Select(r => r.Col_Val!)
+                    .Distinct()
+                    .OrderBy(v => v, StringComparer.Ordinal)
+                    .ToList();
+
+                var minmax = rows.FirstOrDefault(r => r.Col_Key == "minmax");
+
+                var response = new AcquiringFilterOptionsResponse
+                {
+                    AcquiringDeviceTypes = Pick("device"),
+                    TransGroups          = Pick("trans"),
+                    OperationTypes       = Pick("op"),
+                    TokenStatuses        = Pick("token"),
+                    Mccs                 = Pick("mcc"),
+                    AcquiringCategories  = Pick("acq_cat"),
+                    TargetBanks          = Pick("tgt_bank"),
+                    SourceBanks          = Pick("src_bank"),
+                    TargetCities         = Pick("tgt_city"),
+                    PaymentSystems       = Pick("pay_sys"),
+                    ContactlessStatuses  = Pick("contactless"),
+                    MinDate              = minmax?.Min_Date ?? DateTime.MinValue,
+                    MaxDate              = minmax?.Max_Date ?? DateTime.MinValue,
+                };
+
+                _cachedFilterOptions = response;
+                _filterOptionsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                return response;
+            }
+            finally
+            {
+                _filterOptionsLock.Release();
+            }
         }
 
         // ─────────────────────────────────────────────

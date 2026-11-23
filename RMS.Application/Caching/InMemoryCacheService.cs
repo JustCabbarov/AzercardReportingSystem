@@ -10,6 +10,7 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
     private readonly IMemoryCache _cache;
     private readonly ConcurrentDictionary<string, byte> _keys = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentBag<Action> _clearHooks = new();
 
     private long _hits;
     private long _misses;
@@ -43,7 +44,7 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
 
             Interlocked.Increment(ref _misses);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(60));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(180));
             var value = await factory(timeoutCts.Token);
 
             var options = new MemoryCacheEntryOptions
@@ -74,12 +75,23 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
         _keys.TryRemove(key, out _);
     }
 
+    public void RegisterClearHook(Action hook)
+    {
+        ArgumentNullException.ThrowIfNull(hook);
+        _clearHooks.Add(hook);
+    }
+
     public void Clear()
     {
         foreach (var key in _keys.Keys.ToList())
         {
             _cache.Remove(key);
             _keys.TryRemove(key, out _);
+        }
+
+        foreach (var hook in _clearHooks)
+        {
+            hook();
         }
     }
 

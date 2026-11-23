@@ -12,11 +12,12 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public DevicesRepository(IConfiguration config)
         {
-            _connStr = config.GetConnectionString("OracleConnection")
+            var raw = config.GetConnectionString("OracleConnection")
                 ?? config.GetConnectionString("PostgreSqlConnection")!;
+            _connStr = OracleConnectionFactory.NormalizeConnectionString(raw);
         }
 
-        private OracleConnection Connect() => new(_connStr);
+        private OracleConnection Connect() => OracleConnectionFactory.Create(_connStr);
 
         // ── shared filter builder ─────────────────────────────────────
         private static FilterBuilder BuildCommonFilter(
@@ -34,6 +35,9 @@ namespace RMS.Persitence.Repositories.Oracle
         }
 
         private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Expiry, List<FilterValue> Data)> _filterCache = new();
+        private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _filterLocks = new(StringComparer.OrdinalIgnoreCase);
+
+        public static void ClearCache() => _filterCache.Clear();
 
         // ── /api/filters ─────────────────────────────────────────────
         public async Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension)
@@ -50,12 +54,26 @@ namespace RMS.Persitence.Repositories.Oracle
             if (_filterCache.TryGetValue(col, out var cached) && DateTime.UtcNow < cached.Expiry)
                 return cached.Data;
 
-            var sql = $"SELECT DISTINCT {col} AS dim_value FROM mv_devices_base WHERE {col} IS NOT NULL ORDER BY {col}";
+            var colLock = _filterLocks.GetOrAdd(col, _ => new SemaphoreSlim(1, 1));
+            await colLock.WaitAsync();
+            try
+            {
+                if (_filterCache.TryGetValue(col, out cached) && DateTime.UtcNow < cached.Expiry)
+                    return cached.Data;
 
-            using var db = Connect();
-            var list = (await db.QueryAsync<FilterValue>(sql)).ToList();
-            _filterCache[col] = (DateTime.UtcNow.AddMinutes(30), list);
-            return list;
+                var sql = $"SELECT DISTINCT {col} AS dim_value FROM mv_devices_base WHERE {col} IS NOT NULL ORDER BY {col}";
+
+                using var db = Connect();
+                var list = (await db.QueryAsync<FilterValue>(new CommandDefinition(
+                    sql,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds))).ToList();
+                _filterCache[col] = (DateTime.UtcNow.AddMinutes(30), list);
+                return list;
+            }
+            finally
+            {
+                colLock.Release();
+            }
         }
 
         // ── /api/summary ─────────────────────────────────────────────
@@ -125,16 +143,12 @@ namespace RMS.Persitence.Repositories.Oracle
                     throw new ArgumentException($"Namelum dimension: {dimension}");
 
                 sql = $"""
-                WITH filtered_data AS (
-                    SELECT *
-                    FROM mv_devices_base
-                    {filter.WhereClause}
-                ),
-                grouped_data AS (
+                WITH grouped_data AS (
                     SELECT
                         {dim}              AS dimension_value,
                         SUM(total_devices) AS total_devices
-                    FROM filtered_data
+                    FROM mv_devices_base
+                    {filter.WhereClause}
                     GROUP BY {dim}
                 )
                 SELECT
@@ -311,7 +325,10 @@ namespace RMS.Persitence.Repositories.Oracle
                 """;
 
             using var db = Connect();
-            return await db.QueryAsync<XyItem>(sql, filter.Parameters);
+            return await db.QueryAsync<XyItem>(new CommandDefinition(
+                sql,
+                filter.Parameters,
+                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds));
         }
 
         // ── /api/latest-month ─────────────────────────────────────────

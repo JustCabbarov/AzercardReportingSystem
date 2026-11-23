@@ -10,6 +10,7 @@ namespace RMS.Application.Services.Oracle
     public class DevicesService : IDevicesService
     {
         private static readonly TimeSpan LookupTtl = TimeSpan.FromHours(20);
+        private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
         private readonly IDevicesRepository _repo;
         private readonly IInMemoryCacheService? _cache;
 
@@ -35,7 +36,17 @@ namespace RMS.Application.Services.Oracle
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories)
-            => _repo.GetSummaryAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+        {
+            if (_cache is null)
+                return _repo.GetSummaryAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+
+            var key = CacheKeyBuilder.Build("oracle:data:devices:summary", null,
+                ("From", dateFrom), ("To", dateTo),
+                ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
+            return _cache.GetOrCreateAsync(key,
+                async _ => (IEnumerable<SummaryItem>)(await _repo.GetSummaryAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories)).ToList(),
+                DataTtl);
+        }
 
         public Task<IEnumerable<ShareItem>> GetShareAsync(
             DateTime dateFrom, DateTime dateTo,
@@ -44,35 +55,71 @@ namespace RMS.Application.Services.Oracle
             List<string>? regionNames,
             List<string>? mccNames,
             List<string>? retailCategories)
-            => _repo.GetShareAsync(dateFrom, dateTo, dimension,
-                bankNames, regionNames, mccNames, retailCategories);
+        {
+            if (_cache is null)
+                return _repo.GetShareAsync(dateFrom, dateTo, dimension!, bankNames, regionNames, mccNames, retailCategories);
+
+            var key = CacheKeyBuilder.Build("oracle:data:devices:share", null,
+                ("From", dateFrom), ("To", dateTo), ("Dim", dimension),
+                ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
+            return _cache.GetOrCreateAsync(key,
+                async _ => (IEnumerable<ShareItem>)(await _repo.GetShareAsync(dateFrom, dateTo, dimension!, bankNames, regionNames, mccNames, retailCategories)).ToList(),
+                DataTtl);
+        }
 
         public Task<IEnumerable<MomItem>> GetMomComparisonAsync(
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories)
-            => _repo.GetMomComparisonAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+        {
+            if (_cache is null)
+                return _repo.GetMomComparisonAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+
+            var key = CacheKeyBuilder.Build("oracle:data:devices:mom", null,
+                ("From", dateFrom), ("To", dateTo),
+                ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
+            return _cache.GetOrCreateAsync(key,
+                async _ => (IEnumerable<MomItem>)(await _repo.GetMomComparisonAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories)).ToList(),
+                DataTtl);
+        }
 
         // ── TREND + GROWTH-RATE FORECAST ─────────────────────────────────────────
 
-        public async Task<DeviceTrendResponse> GetTrendAsync(DeviceTrendRequest r)
-        {
-            var response = await _repo.GetTrendAsync(r);
+        public Task<DeviceTrendResponse> GetTrendAsync(DeviceTrendRequest r)
+            => _cache is null
+                ? ComputeTrendAsync(r)
+                : _cache.GetOrCreateAsync(
+                    CacheKeyBuilder.Build("oracle:data:devices:trend", r),
+                    _ => ComputeTrendAsync(r),
+                    DataTtl);
 
+        private async Task<DeviceTrendResponse> ComputeTrendAsync(DeviceTrendRequest r)
+        {
             // EndDate-dən sonrakı 12 ayı proqnozlaşdır; illik artım faizi üçün 24 aylıq tarixçə lazımdır
             var endDate = r.DateTo;
             var historyStart = new DateTime(endDate.Year, endDate.Month, 1).AddMonths(-24);
 
+            DeviceTrendResponse response;
             DeviceTrendResponse? historyResponse = null;
+
             if (r.DateFrom > historyStart)
             {
-                historyResponse = await _repo.GetTrendAsync(new DeviceTrendRequest
+                var responseTask = _repo.GetTrendAsync(r);
+                var historyTask = _repo.GetTrendAsync(new DeviceTrendRequest
                 {
                     DateFrom        = historyStart,
                     DateTo          = endDate,
                     Dimension       = r.Dimension,
                     DimensionValues = r.DimensionValues
                 });
+
+                await Task.WhenAll(responseTask, historyTask);
+                response = await responseTask;
+                historyResponse = await historyTask;
+            }
+            else
+            {
+                response = await _repo.GetTrendAsync(r);
             }
 
             var historyByLabel = historyResponse?.Series
@@ -128,7 +175,17 @@ namespace RMS.Application.Services.Oracle
             string xDimension, string yDimension,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories)
-            => _repo.GetXyAnalysisAsync(dateFrom, dateTo, xDimension, yDimension, bankNames, regionNames, mccNames, retailCategories);
+        {
+            if (_cache is null)
+                return _repo.GetXyAnalysisAsync(dateFrom, dateTo, xDimension, yDimension, bankNames, regionNames, mccNames, retailCategories);
+
+            var key = CacheKeyBuilder.Build("oracle:data:devices:xy", null,
+                ("From", dateFrom), ("To", dateTo), ("X", xDimension), ("Y", yDimension),
+                ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
+            return _cache.GetOrCreateAsync(key,
+                async _ => (IEnumerable<XyItem>)(await _repo.GetXyAnalysisAsync(dateFrom, dateTo, xDimension, yDimension, bankNames, regionNames, mccNames, retailCategories)).ToList(),
+                DataTtl);
+        }
 
         public Task<DateTime> GetLatestReportMonthAsync()
             => _cache is null
@@ -139,6 +196,16 @@ namespace RMS.Application.Services.Oracle
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories)
-            => _repo.GetTotalDevicesAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+        {
+            if (_cache is null)
+                return _repo.GetTotalDevicesAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+
+            var key = CacheKeyBuilder.Build("oracle:data:devices:total", null,
+                ("From", dateFrom), ("To", dateTo),
+                ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
+            return _cache.GetOrCreateAsync(key,
+                _ => _repo.GetTotalDevicesAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories),
+                DataTtl);
+        }
     }
 }

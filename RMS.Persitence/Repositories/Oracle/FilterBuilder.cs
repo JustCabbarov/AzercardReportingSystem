@@ -66,7 +66,7 @@ namespace RMS.Persitence.Repositories.Oracle
         {
             if (value is null) return this;
             var monthStart = new DateTime(value.Value.Year, value.Value.Month, 1);
-            _conditions.Add($"{column} = TRUNC(:{paramName}, 'MM')");
+            _conditions.Add($"{column} = :{paramName}");
             _param.Add(paramName, monthStart);
             return this;
         }

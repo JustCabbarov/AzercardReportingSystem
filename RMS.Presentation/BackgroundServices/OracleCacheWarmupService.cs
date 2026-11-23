@@ -26,6 +26,12 @@ public sealed class OracleCacheWarmupService : BackgroundService
         "/api/AzMap/cities",
         "/api/AzMap/regions",
         "/api/AzMap/banks",
+        "/api/AzMap/filter-options",
+        "/api/AzMap/filter",
+        "/api/AzMap/heatmap",
+        "/api/WorldMap/filter-options",
+        "/api/WorldMap/filter",
+        "/api/WorldMap/heatmap",
         "/api/SummaryTransaction/summary",
         "/api/TransactionDetailed/summary",
         "/api/AcquiringDevice/dashboard",
@@ -93,7 +99,7 @@ public sealed class OracleCacheWarmupService : BackgroundService
         using var http = new HttpClient
         {
             BaseAddress = new Uri(baseUrl),
-            Timeout = TimeSpan.FromSeconds(45)
+            Timeout = TimeSpan.FromSeconds(180)
         };
 
         using var concurrency = new SemaphoreSlim(3, 3);

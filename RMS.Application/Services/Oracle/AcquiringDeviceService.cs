@@ -1,3 +1,4 @@
+using RMS.Application.Caching;
 using RMS.Application.Forecasting;
 using RMS.Contract.Services.Oracle;
 using RMS.Domain.Entities.Oracle;
@@ -6,38 +7,71 @@ using RMS.Domain.Repositories.Oracle;
 
 public class AcquiringDeviceService : IAcquiringDeviceService
 {
-    private readonly IAcquiringDeviceRepository _repo;
+    private static readonly TimeSpan LookupTtl = TimeSpan.FromHours(20);
+    private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
 
-    public AcquiringDeviceService(IAcquiringDeviceRepository repo)
+    private readonly IAcquiringDeviceRepository _repo;
+    private readonly IInMemoryCacheService? _cache;
+
+    public AcquiringDeviceService(IAcquiringDeviceRepository repo, IInMemoryCacheService? cache = null)
     {
         _repo = repo;
+        _cache = cache;
     }
 
     public Task<AcquiringFilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default)
-        => _repo.GetFilterOptionsAsync(ct);
+        => _cache is null
+            ? _repo.GetFilterOptionsAsync(ct)
+            : _cache.GetOrCreateAsync(
+                "oracle:lookup:acquiring:filter-options",
+                token => _repo.GetFilterOptionsAsync(token),
+                LookupTtl,
+                ct);
 
     public Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f)
-        => _repo.GetDashboardAsync(f);
+        => _cache is null
+            ? _repo.GetDashboardAsync(f)
+            : _cache.GetOrCreateAsync(
+                CacheKeyBuilder.Build("oracle:data:acquiring:dashboard", f),
+                _ => _repo.GetDashboardAsync(f),
+                DataTtl);
 
     public Task<DateTime> GetLatestReportDateAsync()
-        => _repo.GetLatestReportDateAsync();
+        => _cache is null
+            ? _repo.GetLatestReportDateAsync()
+            : _cache.GetOrCreateAsync(
+                "oracle:lookup:acquiring:latest-date",
+                _ => _repo.GetLatestReportDateAsync(),
+                LookupTtl);
 
-    public async Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r)
+    public Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r)
+        => _cache is null
+            ? ComputeTrendAsync(r)
+            : _cache.GetOrCreateAsync(
+                CacheKeyBuilder.Build("oracle:data:acquiring:trend", r),
+                _ => ComputeTrendAsync(r),
+                DataTtl);
+
+    private async Task<AcqTrendResponse> ComputeTrendAsync(AcquiringTrendRequest r)
     {
-        var trendResponse = await _repo.GetTrendAsync(r);
-
         // Proqnoz yalnız aylıq rejimdə tətbiq olunur
         var isMonthly = string.IsNullOrWhiteSpace(r.Granularity)
             || r.Granularity.Trim().Equals("month", StringComparison.OrdinalIgnoreCase);
         if (!isMonthly)
-            return trendResponse;
+            return await _repo.GetTrendAsync(r);
 
         // EndDate-dən sonrakı 12 ayı proqnozlaşdır; illik artım faizi üçün 24 aylıq tarixçə lazımdır
         var endDate = r.ToDate ?? DateTime.Today;
         var historyStart = new DateTime(endDate.Year, endDate.Month, 1).AddMonths(-24);
 
+        var needsSeparateHistory =
+            (r.FromDate is null && r.ToDate is null) ||
+            (r.FromDate is not null && r.FromDate.Value > historyStart);
+
+        AcqTrendResponse trendResponse;
         AcqTrendResponse? historyResponse = null;
-        if (r.FromDate is null || r.FromDate.Value > historyStart)
+
+        if (needsSeparateHistory)
         {
             var historyRequest = new AcquiringTrendRequest
             {
@@ -60,7 +94,17 @@ public class AcquiringDeviceService : IAcquiringDeviceService
                 DimValues            = r.DimValues,
                 Granularity          = "month"
             };
-            historyResponse = await _repo.GetTrendAsync(historyRequest);
+
+            var trendTask = _repo.GetTrendAsync(r);
+            var historyTask = _repo.GetTrendAsync(historyRequest);
+            await Task.WhenAll(trendTask, historyTask);
+            trendResponse = await trendTask;
+            historyResponse = await historyTask;
+        }
+        else
+        {
+            trendResponse = await _repo.GetTrendAsync(r);
+            historyResponse = trendResponse;
         }
 
         var historyByLabel = historyResponse?.Series

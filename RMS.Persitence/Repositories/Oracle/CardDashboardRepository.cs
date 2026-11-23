@@ -13,11 +13,12 @@ public class CardDashboardRepository : ICardDashboardRepository
 
     public CardDashboardRepository(IConfiguration config)
     {
-        _connStr = config.GetConnectionString("OracleConnection")
+        var raw = config.GetConnectionString("OracleConnection")
             ?? config.GetConnectionString("PostgreSqlConnection")!;
+        _connStr = OracleConnectionFactory.NormalizeConnectionString(raw);
     }
 
-    private OracleConnection Connection => new OracleConnection(_connStr);
+    private OracleConnection Connection => OracleConnectionFactory.Create(_connStr);
 
     // ── HELPERS ──────────────────────────────────────────────────────────────
 
@@ -226,46 +227,64 @@ public class CardDashboardRepository : ICardDashboardRepository
 
     private static FilterLookupResponse? _cachedLookups;
     private static DateTime _lookupsCacheExpiry = DateTime.MinValue;
+    private static readonly SemaphoreSlim _lookupsLock = new(1, 1);
 
-    // ── FILTER LOOKUPS ───────────────────────────────────────────────────────
+    public static void ClearCache()
+    {
+        _lookupsCacheExpiry = DateTime.MinValue;
+        Volatile.Write(ref _cachedLookups, null);
+    }
+
+    // ── FILTER LOOKUPS (Parallel SELECT DISTINCT per column) ─────────────────
 
     public async Task<FilterLookupResponse> GetFilterLookupsAsync(CancellationToken ct = default)
     {
         if (_cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
             return _cachedLookups;
 
-        using var con = Connection;
-        await con.OpenAsync(ct);
-
-        async Task<List<string>> q(string col)
+        await _lookupsLock.WaitAsync(ct);
+        try
         {
-            return (await con.QueryAsync<string>(new CommandDefinition(
-                $"SELECT DISTINCT {col} FROM MV_CARD_DASHBOARD WHERE {col} IS NOT NULL ORDER BY 1",
-                commandTimeout: 30,
-                cancellationToken: ct))).ToList();
+            if (_cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
+                return _cachedLookups;
+
+            async Task<List<string>> QueryColAsync(string col)
+            {
+                using var con = Connection;
+                return (await con.QueryAsync<string>(new CommandDefinition(
+                    $"SELECT DISTINCT {col} FROM MV_CARD_DASHBOARD WHERE {col} IS NOT NULL ORDER BY 1",
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct))).ToList();
+            }
+
+            var psTask = QueryColAsync("PAYMENT_SYSTEM");
+            var ptTask = QueryColAsync("IS_ISSUING_CATEGORY");
+            var otTask = QueryColAsync("OPERATION_TYPE");
+            var ctTask = QueryColAsync("CARD_PRODUCT_TYPE_CATEGORY");
+            var tsTask = QueryColAsync("TOKEN_STATUS");
+            var tgTask = QueryColAsync("TRANS_GROUP");
+            var tbTask = QueryColAsync("TARGET_BANK_NAME");
+
+            await Task.WhenAll(psTask, ptTask, otTask, ctTask, tsTask, tgTask, tbTask);
+
+            var response = new FilterLookupResponse
+            {
+                PaymentSystems     = await psTask,
+                PaymentTypes       = await ptTask,
+                OperationTypes     = await otTask,
+                CardTypeCategories = await ctTask,
+                TokenStatuses      = await tsTask,
+                TransGroups        = await tgTask,
+                TargetBankNames    = await tbTask,
+            };
+
+            _cachedLookups = response;
+            _lookupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+            return response;
         }
-
-        var paymentSystems     = await q("PAYMENT_SYSTEM");
-        var paymentTypes       = await q("IS_ISSUING_CATEGORY");
-        var operationTypes     = await q("OPERATION_TYPE");
-        var cardTypeCategories = await q("CARD_PRODUCT_TYPE_CATEGORY");
-        var tokenStatuses      = await q("TOKEN_STATUS");
-        var transGroups        = await q("TRANS_GROUP");
-        var targetBankNames    = await q("TARGET_BANK_NAME");
-
-        var response = new FilterLookupResponse
+        finally
         {
-            PaymentSystems     = paymentSystems,
-            PaymentTypes       = paymentTypes,
-            OperationTypes     = operationTypes,
-            CardTypeCategories = cardTypeCategories,
-            TokenStatuses      = tokenStatuses,
-            TransGroups        = transGroups,
-            TargetBankNames    = targetBankNames,
-        };
-
-        _cachedLookups = response;
-        _lookupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
-        return response;
+            _lookupsLock.Release();
+        }
     }
 }

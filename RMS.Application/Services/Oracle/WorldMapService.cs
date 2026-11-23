@@ -1,3 +1,4 @@
+using RMS.Application.Caching;
 using RMS.Contract.DTOs;
 using RMS.Contract.Services.Oracle;
 using RMS.Domain.Entities.Oracle;
@@ -7,44 +8,72 @@ namespace RMS.Application.Services.Oracle
 {
     public class WorldMapService : IWorldMapService
     {
-        private readonly IWorldMapRepository _repo;
+        private static readonly TimeSpan LookupTtl = TimeSpan.FromHours(20);
+        private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
 
-        public WorldMapService(IWorldMapRepository repo)
+        private readonly IWorldMapRepository _repo;
+        private readonly IInMemoryCacheService? _cache;
+
+        public WorldMapService(IWorldMapRepository repo, IInMemoryCacheService? cache = null)
         {
             _repo = repo;
+            _cache = cache;
         }
 
         public Task<PagedResult<WorldMapTransaction>> FilterAsync(
             WorldMapTransaction f,
             PageRequest? pageReq = null,
             CancellationToken ct = default)
-            => _repo.FilterAsync(f, pageReq, ct);
-
-        public async Task<WorldMapFilterOptionsDto> GetFilterOptionsAsync(CancellationToken ct = default)
         {
+            if (_cache is null)
+                return _repo.FilterAsync(f, pageReq, ct);
+
+            var key = CacheKeyBuilder.Build(
+                "oracle:data:worldmap:filter",
+                f,
+                ("Page", pageReq?.Page),
+                ("PageSize", pageReq?.PageSize));
+            return _cache.GetOrCreateAsync(key, token => _repo.FilterAsync(f, pageReq, token), DataTtl, ct);
+        }
+
+        public Task<WorldMapFilterOptionsDto> GetFilterOptionsAsync(CancellationToken ct = default)
+            => _cache is null
+                ? ComputeFilterOptionsAsync(ct)
+                : _cache.GetOrCreateAsync("oracle:lookup:worldmap:filter-options", ComputeFilterOptionsAsync, LookupTtl, ct);
+
+        private async Task<WorldMapFilterOptionsDto> ComputeFilterOptionsAsync(CancellationToken ct)
+        {
+            // Trigger single-pass GROUPING SETS cache warm via first call, then resolve all in parallel
             var isIssuingCategories = (await _repo.GetDistinctColumnValuesAsync("IS_ISSUING_CATEGORY", ct)).ToList();
-            var cardProductTypeCategories = (await _repo.GetDistinctColumnValuesAsync("CARD_PRODUCT_TYPE_CATEGORY", ct)).ToList();
-            var paymentSystems = (await _repo.GetDistinctColumnValuesAsync("PAYMENT_SYSTEM", ct)).ToList();
-            var cardAccountCurrencies = (await _repo.GetDistinctColumnValuesAsync("CARD_ACCOUNT_CURRENCY", ct)).ToList();
-            var sourceBankNames = (await _repo.GetDistinctColumnValuesAsync("SOURCE_BANK_NAME", ct)).ToList();
+
+            var cardProductTypesTask = _repo.GetDistinctColumnValuesAsync("CARD_PRODUCT_TYPE_CATEGORY", ct);
+            var paymentSystemsTask = _repo.GetDistinctColumnValuesAsync("PAYMENT_SYSTEM", ct);
+            var cardCurrenciesTask = _repo.GetDistinctColumnValuesAsync("CARD_ACCOUNT_CURRENCY", ct);
+            var sourceBanksTask = _repo.GetDistinctColumnValuesAsync("SOURCE_BANK_NAME", ct);
+            var acquiringDevicesTask = _repo.GetDistinctColumnValuesAsync("ACQUIRING_DEVICE_TYPE", ct);
+            var transGroupsTask = _repo.GetDistinctColumnValuesAsync("TRANS_GROUP", ct);
+            var operationTypesTask = _repo.GetDistinctColumnValuesAsync("OPERATION_TYPE", ct);
+            var tokenStatusesTask = _repo.GetDistinctColumnValuesAsync("TOKEN_STATUS", ct);
+
+            await Task.WhenAll(
+                cardProductTypesTask, paymentSystemsTask, cardCurrenciesTask, sourceBanksTask,
+                acquiringDevicesTask, transGroupsTask, operationTypesTask, tokenStatusesTask);
+
+            var sourceBankNames = (await sourceBanksTask).ToList();
             if (sourceBankNames.Count == 0)
                 sourceBankNames = (await _repo.GetDistinctColumnValuesAsync("BANK_NAME", ct)).ToList();
-            var acquiringDeviceTypes = (await _repo.GetDistinctColumnValuesAsync("ACQUIRING_DEVICE_TYPE", ct)).ToList();
-            var transGroups = (await _repo.GetDistinctColumnValuesAsync("TRANS_GROUP", ct)).ToList();
-            var operationTypes = (await _repo.GetDistinctColumnValuesAsync("OPERATION_TYPE", ct)).ToList();
-            var tokenStatuses = (await _repo.GetDistinctColumnValuesAsync("TOKEN_STATUS", ct)).ToList();
 
             return new WorldMapFilterOptionsDto
             {
                 IsIssuingCategories = isIssuingCategories,
-                CardProductTypeCategories = cardProductTypeCategories,
-                PaymentSystems = paymentSystems,
-                CardAccountCurrencies = cardAccountCurrencies,
+                CardProductTypeCategories = (await cardProductTypesTask).ToList(),
+                PaymentSystems = (await paymentSystemsTask).ToList(),
+                CardAccountCurrencies = (await cardCurrenciesTask).ToList(),
                 SourceBankNames = sourceBankNames,
-                AcquiringDeviceTypes = acquiringDeviceTypes,
-                TransGroups = transGroups,
-                OperationTypes = operationTypes,
-                TokenStatuses = tokenStatuses,
+                AcquiringDeviceTypes = (await acquiringDevicesTask).ToList(),
+                TransGroups = (await transGroupsTask).ToList(),
+                OperationTypes = (await operationTypesTask).ToList(),
+                TokenStatuses = (await tokenStatusesTask).ToList(),
             };
         }
 
@@ -68,10 +97,30 @@ namespace RMS.Application.Services.Oracle
             string bankName, CancellationToken ct = default)
             => _repo.GetAcquiringAsync(bankName, ct);
 
-        public async Task<IEnumerable<CountryAmountDto>> GetAmountByCountryAsync(
+        public Task<IEnumerable<CountryAmountDto>> GetAmountByCountryAsync(
             string? bankName,
             DateTime? month,
             CancellationToken ct = default)
+        {
+            if (_cache is null)
+                return ComputeAmountByCountryAsync(bankName, month, ct);
+
+            var key = CacheKeyBuilder.Build(
+                "oracle:data:worldmap:heatmap",
+                null,
+                ("BankName", bankName),
+                ("Month", month));
+            return _cache.GetOrCreateAsync(
+                key,
+                token => ComputeAmountByCountryAsync(bankName, month, token),
+                DataTtl,
+                ct);
+        }
+
+        private async Task<IEnumerable<CountryAmountDto>> ComputeAmountByCountryAsync(
+            string? bankName,
+            DateTime? month,
+            CancellationToken ct)
         {
             IEnumerable<WorldMapTransaction> data;
             bool hasBank = !string.IsNullOrWhiteSpace(bankName);
@@ -125,7 +174,8 @@ namespace RMS.Application.Services.Oracle
                     TotalAmount = g.Sum(x => x!.TotalAmount),
                     Latitude = g.First()!.Latitude,
                     Longitude = g.First()!.Longitude
-                });
+                })
+                .ToList();
         }
     }
 }

@@ -22,30 +22,36 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public SummaryTransactionRepository(IConfiguration config)
         {
-            _connStr = config.GetConnectionString("OracleConnection")
+            var raw = config.GetConnectionString("OracleConnection")
                 ?? config.GetConnectionString("PostgreSqlConnection")!;
+            _connStr = OracleConnectionFactory.NormalizeConnectionString(raw);
         }
 
-        private OracleConnection Connect() => new(_connStr);
+        private OracleConnection Connect() => OracleConnectionFactory.Create(_connStr);
 
         public async Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter)
         {
             var builder = BuildFilters(filter);
             var scale = (int)filter.Scale <= 0 ? 1 : (int)filter.Scale;
+            var dp = new DynamicParameters(builder.Parameters);
+            dp.Add("scale", scale);
 
             var sql = $@"
             SELECT
                 TRIM(TO_CHAR(is_issuing))               AS IsIssuing,
                 TRIM(TO_CHAR(is_acquiring))             AS IsAcquiring,
                 acquiring_device_type                   AS AcquiringDeviceType,
-                SUM(total_local_amount) / {scale}       AS TotalLocalAmount,
+                SUM(total_local_amount) / :scale        AS TotalLocalAmount,
                 SUM(total_count)                        AS TotalCount
             FROM mv_summary_transaction
             {builder.WhereClause}
             GROUP BY TRIM(TO_CHAR(is_issuing)), TRIM(TO_CHAR(is_acquiring)), acquiring_device_type";
 
             using var con = Connect();
-            var rows = (await con.QueryAsync<SummaryRaw>(sql, builder.Parameters)).ToList();
+            var rows = (await con.QueryAsync<SummaryRaw>(new CommandDefinition(
+                sql,
+                dp,
+                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds))).ToList();
 
             return new SummaryTransactionResponse
             {

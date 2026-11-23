@@ -13,9 +13,19 @@ namespace RMS.Persitence.Repositories.Oracle
 
         private static List<(string Hash, string Name)>? _cachedBanks;
         private static DateTime _banksCacheExpiry = DateTime.MinValue;
+        private static readonly SemaphoreSlim _banksLock = new(1, 1);
 
         private static List<(string Hash, string Name)>? _cachedMccGroups;
         private static DateTime _mccGroupsCacheExpiry = DateTime.MinValue;
+        private static readonly SemaphoreSlim _mccGroupsLock = new(1, 1);
+
+        public static void ClearCache()
+        {
+            _banksCacheExpiry = DateTime.MinValue;
+            Volatile.Write(ref _cachedBanks, null);
+            _mccGroupsCacheExpiry = DateTime.MinValue;
+            Volatile.Write(ref _cachedMccGroups, null);
+        }
 
         public SectorSpendRepository(IConfiguration configuration) : base(configuration) { }
 
@@ -120,9 +130,13 @@ namespace RMS.Persitence.Repositories.Oracle
                     CASE WHEN TO_CHAR(IS_ISSUING) = '1' THEN 1 WHEN TO_CHAR(IS_ISSUING) = '0' THEN 0 ELSE NULL END
                 ORDER BY SUM(TOTAL_AMOUNT) DESC
                 """;
-            using var conn = CreateConnection();
+            using var conn = CreateOracleConnection();
             var items = (await conn.QueryAsync<SectorSpend>(
-                new CommandDefinition(aggSql, filter.Parameters, cancellationToken: ct))).ToList();
+                new CommandDefinition(
+                    aggSql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct))).ToList();
 
             return new PagedResult<SectorSpend>
             {
@@ -186,9 +200,13 @@ namespace RMS.Persitence.Repositories.Oracle
             ORDER BY REPORT_MONTH
             """;
 
-            using var conn = CreateConnection();
+            using var conn = CreateOracleConnection();
             return await conn.QueryAsync<SectorSpendTrend>(
-                new CommandDefinition(sql, filter.Parameters, cancellationToken: ct));
+                new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct));
         }
 
         public async Task<IEnumerable<(string Hash, string Name)>> GetDistinctBanksAsync(CancellationToken ct = default)
@@ -196,71 +214,91 @@ namespace RMS.Persitence.Repositories.Oracle
             if (_cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
                 return _cachedBanks;
 
-            const string sqlWithJoin = """
-            SELECT DISTINCT 
-                s.bank_name AS Hash,
-                COALESCE(b.bank_name, s.bank_name) AS Name
-            FROM (
-                SELECT DISTINCT bank_name FROM pg_mv_req1_forecast_input
-                UNION
-                SELECT DISTINCT bank_name FROM pg_mv_req5_world_map
-                UNION
-                SELECT DISTINCT bank_name FROM pg_mv_req4_az_map
-                UNION
-                SELECT DISTINCT bank_name FROM pg_mv_req7_benchmark
-                UNION
-                SELECT DISTINCT bank_name FROM pg_mv_req8_sector_spend
-            ) s
-            LEFT JOIN banks b ON b.bank_hash = s.bank_name
-            WHERE s.bank_name IS NOT NULL
-            ORDER BY Name
-            """;
-
-            const string fallbackSql = """
-            SELECT DISTINCT 
-                s.bank_name AS Hash,
-                s.bank_name AS Name
-            FROM (
-                SELECT DISTINCT bank_name FROM pg_mv_req1_forecast_input
-                UNION
-                SELECT DISTINCT bank_name FROM pg_mv_req5_world_map
-                UNION
-                SELECT DISTINCT bank_name FROM pg_mv_req4_az_map
-                UNION
-                SELECT DISTINCT bank_name FROM pg_mv_req7_benchmark
-                UNION
-                SELECT DISTINCT bank_name FROM pg_mv_req8_sector_spend
-            ) s
-            WHERE s.bank_name IS NOT NULL
-            ORDER BY Name
-            """;
-
-            using var conn = CreateConnection();
-            List<(string Hash, string Name)> result;
-
-            if (_banksTableMissing)
+            await _banksLock.WaitAsync(ct);
+            try
             {
-                result = (await conn.QueryAsync<(string Hash, string Name)>(
-                    new CommandDefinition(fallbackSql, cancellationToken: ct))).ToList();
-            }
-            else
-            {
-                try
+                if (_cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
+                    return _cachedBanks;
+
+                const string sqlWithJoin = """
+                SELECT DISTINCT 
+                    s.bank_name AS Hash,
+                    COALESCE(b.bank_name, s.bank_name) AS Name
+                FROM (
+                    SELECT DISTINCT bank_name FROM pg_mv_req1_forecast_input
+                    UNION
+                    SELECT DISTINCT bank_name FROM pg_mv_req5_world_map
+                    UNION
+                    SELECT DISTINCT bank_name FROM pg_mv_req4_az_map
+                    UNION
+                    SELECT DISTINCT bank_name FROM pg_mv_req7_benchmark
+                    UNION
+                    SELECT DISTINCT bank_name FROM pg_mv_req8_sector_spend
+                ) s
+                LEFT JOIN banks b ON b.bank_hash = s.bank_name
+                WHERE s.bank_name IS NOT NULL
+                ORDER BY Name
+                """;
+
+                const string fallbackSql = """
+                SELECT DISTINCT 
+                    s.bank_name AS Hash,
+                    s.bank_name AS Name
+                FROM (
+                    SELECT DISTINCT bank_name FROM pg_mv_req1_forecast_input
+                    UNION
+                    SELECT DISTINCT bank_name FROM pg_mv_req5_world_map
+                    UNION
+                    SELECT DISTINCT bank_name FROM pg_mv_req4_az_map
+                    UNION
+                    SELECT DISTINCT bank_name FROM pg_mv_req7_benchmark
+                    UNION
+                    SELECT DISTINCT bank_name FROM pg_mv_req8_sector_spend
+                ) s
+                WHERE s.bank_name IS NOT NULL
+                ORDER BY Name
+                """;
+
+                using var conn = CreateOracleConnection();
+                List<(string Hash, string Name)> result;
+
+                if (_banksTableMissing)
                 {
                     result = (await conn.QueryAsync<(string Hash, string Name)>(
-                        new CommandDefinition(sqlWithJoin, cancellationToken: ct))).ToList();
+                        new CommandDefinition(
+                            fallbackSql,
+                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                            cancellationToken: ct))).ToList();
                 }
-                catch (OracleException ex) when (ex.Number == 942)
+                else
                 {
-                    _banksTableMissing = true;
-                    result = (await conn.QueryAsync<(string Hash, string Name)>(
-                        new CommandDefinition(fallbackSql, cancellationToken: ct))).ToList();
+                    try
+                    {
+                        result = (await conn.QueryAsync<(string Hash, string Name)>(
+                            new CommandDefinition(
+                                sqlWithJoin,
+                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                cancellationToken: ct))).ToList();
+                    }
+                    catch (OracleException ex) when (ex.Number == 942)
+                    {
+                        _banksTableMissing = true;
+                        result = (await conn.QueryAsync<(string Hash, string Name)>(
+                            new CommandDefinition(
+                                fallbackSql,
+                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                cancellationToken: ct))).ToList();
+                    }
                 }
-            }
 
-            _cachedBanks = result;
-            _banksCacheExpiry = DateTime.UtcNow.AddMinutes(30);
-            return result;
+                _cachedBanks = result;
+                _banksCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                return result;
+            }
+            finally
+            {
+                _banksLock.Release();
+            }
         }
 
         public async Task<IEnumerable<(string Hash, string Name)>> GetDistinctMccGroupsAsync(CancellationToken ct = default)
@@ -268,57 +306,77 @@ namespace RMS.Persitence.Repositories.Oracle
             if (_cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
                 return _cachedMccGroups;
 
-            const string sqlWithJoin = """
-            SELECT DISTINCT 
-                s.mcc_group AS Hash,
-                COALESCE(m.mcc_name, s.mcc_group) AS Name
-            FROM (
-                SELECT DISTINCT mcc_group FROM pg_mv_req1_forecast_input WHERE mcc_group IS NOT NULL
-                UNION
-                SELECT DISTINCT mcc_group FROM pg_mv_req8_sector_spend WHERE mcc_group IS NOT NULL
-            ) s
-            LEFT JOIN mcc_groups m ON m.mcc_hash = s.mcc_group
-            ORDER BY Name
-            """;
-
-            const string fallbackSql = """
-            SELECT DISTINCT 
-                s.mcc_group AS Hash,
-                s.mcc_group AS Name
-            FROM (
-                SELECT DISTINCT mcc_group FROM pg_mv_req1_forecast_input WHERE mcc_group IS NOT NULL
-                UNION
-                SELECT DISTINCT mcc_group FROM pg_mv_req8_sector_spend WHERE mcc_group IS NOT NULL
-            ) s
-            ORDER BY Name
-            """;
-
-            using var conn = CreateConnection();
-            List<(string Hash, string Name)> result;
-
-            if (_mccGroupsTableMissing)
+            await _mccGroupsLock.WaitAsync(ct);
+            try
             {
-                result = (await conn.QueryAsync<(string Hash, string Name)>(
-                    new CommandDefinition(fallbackSql, cancellationToken: ct))).ToList();
-            }
-            else
-            {
-                try
+                if (_cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
+                    return _cachedMccGroups;
+
+                const string sqlWithJoin = """
+                SELECT DISTINCT 
+                    s.mcc_group AS Hash,
+                    COALESCE(m.mcc_name, s.mcc_group) AS Name
+                FROM (
+                    SELECT DISTINCT mcc_group FROM pg_mv_req1_forecast_input WHERE mcc_group IS NOT NULL
+                    UNION
+                    SELECT DISTINCT mcc_group FROM pg_mv_req8_sector_spend WHERE mcc_group IS NOT NULL
+                ) s
+                LEFT JOIN mcc_groups m ON m.mcc_hash = s.mcc_group
+                ORDER BY Name
+                """;
+
+                const string fallbackSql = """
+                SELECT DISTINCT 
+                    s.mcc_group AS Hash,
+                    s.mcc_group AS Name
+                FROM (
+                    SELECT DISTINCT mcc_group FROM pg_mv_req1_forecast_input WHERE mcc_group IS NOT NULL
+                    UNION
+                    SELECT DISTINCT mcc_group FROM pg_mv_req8_sector_spend WHERE mcc_group IS NOT NULL
+                ) s
+                ORDER BY Name
+                """;
+
+                using var conn = CreateOracleConnection();
+                List<(string Hash, string Name)> result;
+
+                if (_mccGroupsTableMissing)
                 {
                     result = (await conn.QueryAsync<(string Hash, string Name)>(
-                        new CommandDefinition(sqlWithJoin, cancellationToken: ct))).ToList();
+                        new CommandDefinition(
+                            fallbackSql,
+                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                            cancellationToken: ct))).ToList();
                 }
-                catch (OracleException ex) when (ex.Number == 942)
+                else
                 {
-                    _mccGroupsTableMissing = true;
-                    result = (await conn.QueryAsync<(string Hash, string Name)>(
-                        new CommandDefinition(fallbackSql, cancellationToken: ct))).ToList();
+                    try
+                    {
+                        result = (await conn.QueryAsync<(string Hash, string Name)>(
+                            new CommandDefinition(
+                                sqlWithJoin,
+                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                cancellationToken: ct))).ToList();
+                    }
+                    catch (OracleException ex) when (ex.Number == 942)
+                    {
+                        _mccGroupsTableMissing = true;
+                        result = (await conn.QueryAsync<(string Hash, string Name)>(
+                            new CommandDefinition(
+                                fallbackSql,
+                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                cancellationToken: ct))).ToList();
+                    }
                 }
-            }
 
-            _cachedMccGroups = result;
-            _mccGroupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
-            return result;
+                _cachedMccGroups = result;
+                _mccGroupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                return result;
+            }
+            finally
+            {
+                _mccGroupsLock.Release();
+            }
         }
     }
 }

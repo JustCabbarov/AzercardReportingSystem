@@ -86,7 +86,7 @@ public sealed class OracleOutputCachePolicy : IOutputCachePolicy
         context.EnableOutputCaching = true;
         context.AllowCacheLookup = true;
         context.AllowCacheStorage = true;
-        context.AllowLocking = !isLookup; // Stampede protection on concurrent 600M-row queries; keep lookups lock-free
+        context.AllowLocking = true; // Stampede protection on all concurrent Oracle analytics & lookup queries
         context.CacheVaryByRules.QueryKeys = "*";
         context.CacheVaryByRules.VaryByHost = false;
 

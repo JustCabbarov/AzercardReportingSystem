@@ -9,9 +9,12 @@ namespace RMS.Persitence.Repositories.Oracle
 {
     public class WorldMapRepository : OracleRepositoryBase, IWorldMapRepository
     {
-        private static readonly ConcurrentDictionary<string, (List<string> Values, DateTime Expiry)> _columnCache = new();
-        private static readonly HashSet<string> AllowedFilterColumns = new(StringComparer.OrdinalIgnoreCase)
-        {
+        private static readonly ConcurrentDictionary<string, (List<string> Values, DateTime Expiry)> _columnCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly SemaphoreSlim _columnWarmLock = new(1, 1);
+        private static volatile bool _groupingSetsSupported = true;
+
+        private static readonly string[] FilterColumnsOrder =
+        [
             "IS_ISSUING_CATEGORY",
             "CARD_PRODUCT_TYPE_CATEGORY",
             "PAYMENT_SYSTEM",
@@ -22,7 +25,11 @@ namespace RMS.Persitence.Repositories.Oracle
             "TRANS_GROUP",
             "OPERATION_TYPE",
             "TOKEN_STATUS",
-        };
+        ];
+
+        private static readonly HashSet<string> AllowedFilterColumns = new(FilterColumnsOrder, StringComparer.OrdinalIgnoreCase);
+
+        public static void ClearCache() => _columnCache.Clear();
 
         public WorldMapRepository(IConfiguration configuration) : base(configuration) { }
 
@@ -49,15 +56,26 @@ namespace RMS.Persitence.Repositories.Oracle
                     f.ReportMonth == default ? null : f.ReportMonth);
 
             if (f.StartDate is not null)
-                fb.Add("w.REPORT_MONTH >= TRUNC(:StartDate, 'MM')", "StartDate",
+                fb.Add("w.REPORT_MONTH >= :StartDate", "StartDate",
                     new DateTime(f.StartDate.Value.Year, f.StartDate.Value.Month, 1));
 
             if (f.EndDate is not null)
-                fb.Add("w.REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
+                fb.Add("w.REPORT_MONTH <= :EndDate", "EndDate",
                     new DateTime(f.EndDate.Value.Year, f.EndDate.Value.Month, 1));
 
             return fb;
         }
+
+        private const string NormCountriesCte = """
+            norm_countries AS (
+                SELECT
+                    UPPER(name)    AS uname,
+                    MAX(latitude)  AS latitude,
+                    MAX(longitude) AS longitude
+                FROM countries
+                GROUP BY UPPER(name)
+            )
+            """;
 
         public async Task<PagedResult<WorldMapTransaction>> FilterAsync(
             WorldMapTransaction f,
@@ -65,88 +83,151 @@ namespace RMS.Persitence.Repositories.Oracle
             CancellationToken ct = default)
         {
             var filter = BuildFilter(f);
-            var sql = $"""
-        SELECT
-            w.REPORT_MONTH                                                                                      AS ReportMonth,
-            w.BANK_NAME                                                                                         AS BankName,
-            INITCAP(w.SOURCE_COUNTRY)                                                                           AS SourceCountry,
-            w.SOURCE_COUNTRY_CATEGORY                                                                           AS SourceCountryCategory,
-            INITCAP(w.TARGET_COUNTRY)                                                                           AS TargetCountry,
-            w.TARGET_COUNTRY_CATEGORY                                                                           AS TargetCountryCategory,
-            w.PAYMENT_SYSTEM                                                                                    AS PaymentSystem,
-            CASE WHEN TO_CHAR(w.IS_ISSUING) = '1' THEN 1 WHEN TO_CHAR(w.IS_ISSUING) = '0' THEN 0 ELSE NULL END   AS IsIssuing,
-            CASE WHEN TO_CHAR(w.IS_ACQUIRING) = '1' THEN 1 WHEN TO_CHAR(w.IS_ACQUIRING) = '0' THEN 0 ELSE NULL END AS IsAcquiring,
-            SUM(w.TOTAL_AMOUNT)                                                                                 AS TotalAmount,
-            SUM(w.TOTAL_COUNT)                                                                                  AS TotalCount,
-            sc.latitude                                                                                         AS SourceLatitude,
-            sc.longitude                                                                                        AS SourceLongitude,
-            tc.latitude                                                                                         AS TargetLatitude,
-            tc.longitude                                                                                        AS TargetLongitude
-        FROM pg_mv_req5_world_map w
-        LEFT JOIN countries sc ON UPPER(sc.name) = UPPER(w.SOURCE_COUNTRY)
-        LEFT JOIN countries tc ON UPPER(tc.name) = UPPER(w.TARGET_COUNTRY)
-        {filter.WhereClause}
-        GROUP BY
-            w.REPORT_MONTH,
-            w.BANK_NAME,
-            INITCAP(w.SOURCE_COUNTRY),
-            w.SOURCE_COUNTRY_CATEGORY,
-            INITCAP(w.TARGET_COUNTRY),
-            w.TARGET_COUNTRY_CATEGORY,
-            w.PAYMENT_SYSTEM,
-            CASE WHEN TO_CHAR(w.IS_ISSUING) = '1' THEN 1 WHEN TO_CHAR(w.IS_ISSUING) = '0' THEN 0 ELSE NULL END,
-            CASE WHEN TO_CHAR(w.IS_ACQUIRING) = '1' THEN 1 WHEN TO_CHAR(w.IS_ACQUIRING) = '0' THEN 0 ELSE NULL END,
-            sc.latitude,
-            sc.longitude,
-            tc.latitude,
-            tc.longitude
-        """;
 
             if (pageReq is not null)
             {
-                return await QueryPagedAsync<WorldMapTransaction>(
-                    sql,
-                    "ReportMonth DESC, TotalAmount DESC",
-                    pageReq,
-                    filter.Parameters,
-                    ct);
+                var aggCte = $"""
+                    WITH agg_w AS (
+                        SELECT
+                            w.REPORT_MONTH                                                                                      AS ReportMonth,
+                            w.BANK_NAME                                                                                         AS BankName,
+                            INITCAP(w.SOURCE_COUNTRY)                                                                           AS SourceCountry,
+                            w.SOURCE_COUNTRY_CATEGORY                                                                           AS SourceCountryCategory,
+                            INITCAP(w.TARGET_COUNTRY)                                                                           AS TargetCountry,
+                            w.TARGET_COUNTRY_CATEGORY                                                                           AS TargetCountryCategory,
+                            w.PAYMENT_SYSTEM                                                                                    AS PaymentSystem,
+                            CASE WHEN TO_CHAR(w.IS_ISSUING) = '1' THEN 1 WHEN TO_CHAR(w.IS_ISSUING) = '0' THEN 0 ELSE NULL END   AS IsIssuing,
+                            CASE WHEN TO_CHAR(w.IS_ACQUIRING) = '1' THEN 1 WHEN TO_CHAR(w.IS_ACQUIRING) = '0' THEN 0 ELSE NULL END AS IsAcquiring,
+                            SUM(w.TOTAL_AMOUNT)                                                                                 AS TotalAmount,
+                            SUM(w.TOTAL_COUNT)                                                                                  AS TotalCount
+                        FROM pg_mv_req5_world_map w
+                        {filter.WhereClause}
+                        GROUP BY
+                            w.REPORT_MONTH,
+                            w.BANK_NAME,
+                            INITCAP(w.SOURCE_COUNTRY),
+                            w.SOURCE_COUNTRY_CATEGORY,
+                            INITCAP(w.TARGET_COUNTRY),
+                            w.TARGET_COUNTRY_CATEGORY,
+                            w.PAYMENT_SYSTEM,
+                            CASE WHEN TO_CHAR(w.IS_ISSUING) = '1' THEN 1 WHEN TO_CHAR(w.IS_ISSUING) = '0' THEN 0 ELSE NULL END,
+                            CASE WHEN TO_CHAR(w.IS_ACQUIRING) = '1' THEN 1 WHEN TO_CHAR(w.IS_ACQUIRING) = '0' THEN 0 ELSE NULL END
+                    )
+                    """;
+
+                var countSql = $"{aggCte} SELECT COUNT(*) FROM agg_w";
+                var pagedSql = $"""
+                    {aggCte},
+                    paged_w AS (
+                        SELECT * FROM agg_w
+                        ORDER BY ReportMonth DESC, TotalAmount DESC
+                        OFFSET :Offset ROWS FETCH NEXT :PageSize ROWS ONLY
+                    ),
+                    {NormCountriesCte}
+                    SELECT
+                        pw.ReportMonth,
+                        pw.BankName,
+                        pw.SourceCountry,
+                        pw.SourceCountryCategory,
+                        pw.TargetCountry,
+                        pw.TargetCountryCategory,
+                        pw.PaymentSystem,
+                        pw.IsIssuing,
+                        pw.IsAcquiring,
+                        pw.TotalAmount,
+                        pw.TotalCount,
+                        sc.latitude  AS SourceLatitude,
+                        sc.longitude AS SourceLongitude,
+                        tc.latitude  AS TargetLatitude,
+                        tc.longitude AS TargetLongitude
+                    FROM paged_w pw
+                    LEFT JOIN norm_countries sc ON sc.uname = UPPER(pw.SourceCountry)
+                    LEFT JOIN norm_countries tc ON tc.uname = UPPER(pw.TargetCountry)
+                    ORDER BY pw.ReportMonth DESC, pw.TotalAmount DESC
+                    """;
+
+                var dynParam = new DynamicParameters(filter.Parameters);
+                dynParam.Add("Offset", (pageReq.Page - 1) * pageReq.PageSize);
+                dynParam.Add("PageSize", pageReq.PageSize);
+
+                using var countConn = CreateOracleConnection();
+                using var pageConn = CreateOracleConnection();
+
+                var countTask = countConn.ExecuteScalarAsync<int>(
+                    new CommandDefinition(
+                        countSql,
+                        filter.Parameters,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct));
+
+                var itemsTask = pageConn.QueryAsync<WorldMapTransaction>(
+                    new CommandDefinition(
+                        pagedSql,
+                        dynParam,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct));
+
+                await Task.WhenAll(countTask, itemsTask);
+
+                return new PagedResult<WorldMapTransaction>
+                {
+                    Items = await itemsTask,
+                    TotalCount = await countTask,
+                    Page = pageReq.Page,
+                    PageSize = pageReq.PageSize
+                };
             }
 
+            // Aggregate MV rows FIRST (~500-2000 rows), then LEFT JOIN countries
             var fullSql = $"""
+                WITH agg_w AS (
+                    SELECT
+                        MAX(w.REPORT_MONTH)       AS ReportMonth,
+                        w.BANK_NAME               AS BankName,
+                        INITCAP(w.SOURCE_COUNTRY) AS SourceCountry,
+                        w.SOURCE_COUNTRY_CATEGORY AS SourceCountryCategory,
+                        INITCAP(w.TARGET_COUNTRY) AS TargetCountry,
+                        w.TARGET_COUNTRY_CATEGORY AS TargetCountryCategory,
+                        w.PAYMENT_SYSTEM          AS PaymentSystem,
+                        SUM(w.TOTAL_AMOUNT)       AS TotalAmount,
+                        SUM(w.TOTAL_COUNT)        AS TotalCount
+                    FROM pg_mv_req5_world_map w
+                    {filter.WhereClause}
+                    GROUP BY
+                        w.BANK_NAME,
+                        INITCAP(w.SOURCE_COUNTRY),
+                        w.SOURCE_COUNTRY_CATEGORY,
+                        INITCAP(w.TARGET_COUNTRY),
+                        w.TARGET_COUNTRY_CATEGORY,
+                        w.PAYMENT_SYSTEM
+                ),
+                {NormCountriesCte}
                 SELECT
-                    MAX(w.REPORT_MONTH)         AS ReportMonth,
-                    w.BANK_NAME                 AS BankName,
-                    INITCAP(w.SOURCE_COUNTRY)   AS SourceCountry,
-                    w.SOURCE_COUNTRY_CATEGORY   AS SourceCountryCategory,
-                    INITCAP(w.TARGET_COUNTRY)   AS TargetCountry,
-                    w.TARGET_COUNTRY_CATEGORY   AS TargetCountryCategory,
-                    w.PAYMENT_SYSTEM            AS PaymentSystem,
-                    SUM(w.TOTAL_AMOUNT)         AS TotalAmount,
-                    SUM(w.TOTAL_COUNT)          AS TotalCount,
-                    sc.latitude                 AS SourceLatitude,
-                    sc.longitude                AS SourceLongitude,
-                    tc.latitude                 AS TargetLatitude,
-                    tc.longitude                AS TargetLongitude
-                FROM pg_mv_req5_world_map w
-                LEFT JOIN countries sc ON UPPER(sc.name) = UPPER(w.SOURCE_COUNTRY)
-                LEFT JOIN countries tc ON UPPER(tc.name) = UPPER(w.TARGET_COUNTRY)
-                {filter.WhereClause}
-                GROUP BY
-                    w.BANK_NAME,
-                    INITCAP(w.SOURCE_COUNTRY),
-                    w.SOURCE_COUNTRY_CATEGORY,
-                    INITCAP(w.TARGET_COUNTRY),
-                    w.TARGET_COUNTRY_CATEGORY,
-                    w.PAYMENT_SYSTEM,
-                    sc.latitude,
-                    sc.longitude,
-                    tc.latitude,
-                    tc.longitude
-                ORDER BY TotalAmount DESC
+                    aw.ReportMonth,
+                    aw.BankName,
+                    aw.SourceCountry,
+                    aw.SourceCountryCategory,
+                    aw.TargetCountry,
+                    aw.TargetCountryCategory,
+                    aw.PaymentSystem,
+                    aw.TotalAmount,
+                    aw.TotalCount,
+                    sc.latitude  AS SourceLatitude,
+                    sc.longitude AS SourceLongitude,
+                    tc.latitude  AS TargetLatitude,
+                    tc.longitude AS TargetLongitude
+                FROM agg_w aw
+                LEFT JOIN norm_countries sc ON sc.uname = UPPER(aw.SourceCountry)
+                LEFT JOIN norm_countries tc ON tc.uname = UPPER(aw.TargetCountry)
+                ORDER BY aw.TotalAmount DESC
                 """;
-            using var conn = CreateConnection();
+            using var conn = CreateOracleConnection();
             var items = (await conn.QueryAsync<WorldMapTransaction>(
-                new CommandDefinition(fullSql, filter.Parameters, cancellationToken: ct))).ToList();
+                new CommandDefinition(
+                    fullSql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct))).ToList();
 
             return new PagedResult<WorldMapTransaction>
             {
@@ -160,41 +241,56 @@ namespace RMS.Persitence.Repositories.Oracle
         private async Task<IEnumerable<WorldMapTransaction>> QueryAggregatedAsync(
             string? where, object? param, CancellationToken ct)
         {
+            // Aggregate MV rows FIRST, then join countries on collapsed result set
             var sql = $"""
+                WITH agg_w AS (
+                    SELECT
+                        INITCAP(w.SOURCE_COUNTRY)                                      AS SourceCountry,
+                        w.SOURCE_COUNTRY_CATEGORY                                      AS SourceCountryCategory,
+                        INITCAP(w.TARGET_COUNTRY)                                      AS TargetCountry,
+                        w.TARGET_COUNTRY_CATEGORY                                      AS TargetCountryCategory,
+                        w.PAYMENT_SYSTEM                                               AS PaymentSystem,
+                        CASE WHEN MAX(TO_CHAR(w.IS_ISSUING)) = '1' THEN 1 ELSE 0 END   AS IsIssuing,
+                        CASE WHEN MAX(TO_CHAR(w.IS_ACQUIRING)) = '1' THEN 1 ELSE 0 END AS IsAcquiring,
+                        SUM(w.TOTAL_AMOUNT)                                            AS TotalAmount,
+                        SUM(w.TOTAL_COUNT)                                             AS TotalCount
+                    FROM pg_mv_req5_world_map w
+                    {(where is null ? "" : $"WHERE {where}")}
+                    GROUP BY
+                        INITCAP(w.SOURCE_COUNTRY),
+                        w.SOURCE_COUNTRY_CATEGORY,
+                        INITCAP(w.TARGET_COUNTRY),
+                        w.TARGET_COUNTRY_CATEGORY,
+                        w.PAYMENT_SYSTEM
+                ),
+                {NormCountriesCte}
                 SELECT
-                    INITCAP(w.SOURCE_COUNTRY)                                               AS SourceCountry,
-                    w.SOURCE_COUNTRY_CATEGORY                                               AS SourceCountryCategory,
-                    INITCAP(w.TARGET_COUNTRY)                                               AS TargetCountry,
-                    w.TARGET_COUNTRY_CATEGORY                                               AS TargetCountryCategory,
-                    w.PAYMENT_SYSTEM                                                        AS PaymentSystem,
-                    CASE WHEN MAX(TO_CHAR(w.IS_ISSUING)) = '1' THEN 1 ELSE 0 END            AS IsIssuing,
-                    CASE WHEN MAX(TO_CHAR(w.IS_ACQUIRING)) = '1' THEN 1 ELSE 0 END          AS IsAcquiring,
-                    SUM(w.TOTAL_AMOUNT)                                                     AS TotalAmount,
-                    SUM(w.TOTAL_COUNT)                                                      AS TotalCount,
-                    sc.latitude                                                             AS SourceLatitude,
-                    sc.longitude                                                            AS SourceLongitude,
-                    tc.latitude                                                             AS TargetLatitude,
-                    tc.longitude                                                            AS TargetLongitude
-                FROM pg_mv_req5_world_map w
-                LEFT JOIN countries sc ON UPPER(sc.name) = UPPER(w.SOURCE_COUNTRY)
-                LEFT JOIN countries tc ON UPPER(tc.name) = UPPER(w.TARGET_COUNTRY)
-                {(where is null ? "" : $"WHERE {where}")}
-                GROUP BY
-                    INITCAP(w.SOURCE_COUNTRY),
-                    w.SOURCE_COUNTRY_CATEGORY,
-                    INITCAP(w.TARGET_COUNTRY),
-                    w.TARGET_COUNTRY_CATEGORY,
-                    w.PAYMENT_SYSTEM,
-                    sc.latitude,
-                    sc.longitude,
-                    tc.latitude,
-                    tc.longitude
-                ORDER BY SUM(w.TOTAL_AMOUNT) DESC
+                    aw.SourceCountry,
+                    aw.SourceCountryCategory,
+                    aw.TargetCountry,
+                    aw.TargetCountryCategory,
+                    aw.PaymentSystem,
+                    aw.IsIssuing,
+                    aw.IsAcquiring,
+                    aw.TotalAmount,
+                    aw.TotalCount,
+                    sc.latitude  AS SourceLatitude,
+                    sc.longitude AS SourceLongitude,
+                    tc.latitude  AS TargetLatitude,
+                    tc.longitude AS TargetLongitude
+                FROM agg_w aw
+                LEFT JOIN norm_countries sc ON sc.uname = UPPER(aw.SourceCountry)
+                LEFT JOIN norm_countries tc ON tc.uname = UPPER(aw.TargetCountry)
+                ORDER BY aw.TotalAmount DESC
                 """;
 
-            using var conn = CreateConnection();
+            using var conn = CreateOracleConnection();
             return await conn.QueryAsync<WorldMapTransaction>(
-                new CommandDefinition(sql, param, cancellationToken: ct));
+                new CommandDefinition(
+                    sql,
+                    param,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct));
         }
 
         private async Task<IEnumerable<WorldMapTransaction>> QueryRawAsync(
@@ -224,9 +320,13 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY w.REPORT_MONTH DESC
                 """;
 
-            using var conn = CreateConnection();
+            using var conn = CreateOracleConnection();
             return await conn.QueryAsync<WorldMapTransaction>(
-                new CommandDefinition(sql, param, cancellationToken: ct));
+                new CommandDefinition(
+                    sql,
+                    param,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct));
         }
 
         public Task<IEnumerable<WorldMapTransaction>> GetAllAsync(
@@ -243,8 +343,8 @@ namespace RMS.Persitence.Repositories.Oracle
         public Task<IEnumerable<WorldMapTransaction>> GetByMonthAsync(
             DateTime month, CancellationToken ct = default)
             => QueryAggregatedAsync(
-                "w.REPORT_MONTH = TRUNC(:Month, 'MM')",
-                new { Month = month.Date },
+                "w.REPORT_MONTH = :Month",
+                new { Month = new DateTime(month.Year, month.Month, 1) },
                 ct);
 
         public Task<IEnumerable<WorldMapTransaction>> GetBySourceCountryAsync(
@@ -271,9 +371,105 @@ namespace RMS.Persitence.Repositories.Oracle
         public Task<IEnumerable<WorldMapTransaction>> GetByBankAndMonthAsync(
             string bankName, DateTime month, CancellationToken ct = default)
             => QueryAggregatedAsync(
-                "w.BANK_NAME = :BankName AND w.REPORT_MONTH = TRUNC(:Month, 'MM')",
-                new { BankName = bankName, Month = month.Date },
+                "w.BANK_NAME = :BankName AND w.REPORT_MONTH = :Month",
+                new { BankName = bankName, Month = new DateTime(month.Year, month.Month, 1) },
                 ct);
+
+        private sealed class DistinctColRow
+        {
+            public string Col_Key { get; set; } = "";
+            public string? Col_Val { get; set; }
+        }
+
+        private async Task<bool> TryWarmAllColumnsAsync(CancellationToken ct)
+        {
+            if (!_groupingSetsSupported)
+                return false;
+
+            await _columnWarmLock.WaitAsync(ct);
+            try
+            {
+                if (!_groupingSetsSupported)
+                    return false;
+
+                var now = DateTime.UtcNow;
+                if (FilterColumnsOrder.All(col => _columnCache.TryGetValue(col, out var e) && now < e.Expiry))
+                    return true;
+
+                const string sql = """
+                    SELECT
+                        CASE
+                            WHEN GROUPING(IS_ISSUING_CATEGORY) = 0        THEN 'IS_ISSUING_CATEGORY'
+                            WHEN GROUPING(CARD_PRODUCT_TYPE_CATEGORY) = 0 THEN 'CARD_PRODUCT_TYPE_CATEGORY'
+                            WHEN GROUPING(PAYMENT_SYSTEM) = 0             THEN 'PAYMENT_SYSTEM'
+                            WHEN GROUPING(CARD_ACCOUNT_CURRENCY) = 0      THEN 'CARD_ACCOUNT_CURRENCY'
+                            WHEN GROUPING(SOURCE_BANK_NAME) = 0           THEN 'SOURCE_BANK_NAME'
+                            WHEN GROUPING(BANK_NAME) = 0                  THEN 'BANK_NAME'
+                            WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0      THEN 'ACQUIRING_DEVICE_TYPE'
+                            WHEN GROUPING(TRANS_GROUP) = 0                THEN 'TRANS_GROUP'
+                            WHEN GROUPING(OPERATION_TYPE) = 0             THEN 'OPERATION_TYPE'
+                            WHEN GROUPING(TOKEN_STATUS) = 0               THEN 'TOKEN_STATUS'
+                        END AS Col_Key,
+                        CASE
+                            WHEN GROUPING(IS_ISSUING_CATEGORY) = 0        THEN TO_CHAR(IS_ISSUING_CATEGORY)
+                            WHEN GROUPING(CARD_PRODUCT_TYPE_CATEGORY) = 0 THEN TO_CHAR(CARD_PRODUCT_TYPE_CATEGORY)
+                            WHEN GROUPING(PAYMENT_SYSTEM) = 0             THEN TO_CHAR(PAYMENT_SYSTEM)
+                            WHEN GROUPING(CARD_ACCOUNT_CURRENCY) = 0      THEN TO_CHAR(CARD_ACCOUNT_CURRENCY)
+                            WHEN GROUPING(SOURCE_BANK_NAME) = 0           THEN TO_CHAR(SOURCE_BANK_NAME)
+                            WHEN GROUPING(BANK_NAME) = 0                  THEN TO_CHAR(BANK_NAME)
+                            WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0      THEN TO_CHAR(ACQUIRING_DEVICE_TYPE)
+                            WHEN GROUPING(TRANS_GROUP) = 0                THEN TO_CHAR(TRANS_GROUP)
+                            WHEN GROUPING(OPERATION_TYPE) = 0             THEN TO_CHAR(OPERATION_TYPE)
+                            WHEN GROUPING(TOKEN_STATUS) = 0               THEN TO_CHAR(TOKEN_STATUS)
+                        END AS Col_Val
+                    FROM pg_mv_req5_world_map
+                    GROUP BY GROUPING SETS (
+                        (IS_ISSUING_CATEGORY),
+                        (CARD_PRODUCT_TYPE_CATEGORY),
+                        (PAYMENT_SYSTEM),
+                        (CARD_ACCOUNT_CURRENCY),
+                        (SOURCE_BANK_NAME),
+                        (BANK_NAME),
+                        (ACQUIRING_DEVICE_TYPE),
+                        (TRANS_GROUP),
+                        (OPERATION_TYPE),
+                        (TOKEN_STATUS)
+                    )
+                    """;
+
+                using var conn = CreateOracleConnection();
+                var rows = (await conn.QueryAsync<DistinctColRow>(
+                    new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct))).ToList();
+
+                var expiry = DateTime.UtcNow.AddMinutes(30);
+                var grouped = rows
+                    .Where(r => !string.IsNullOrWhiteSpace(r.Col_Val))
+                    .GroupBy(r => r.Col_Key, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => g.Select(x => x.Col_Val!).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList(),
+                        StringComparer.OrdinalIgnoreCase);
+
+                foreach (var col in FilterColumnsOrder)
+                {
+                    _columnCache[col] = (grouped.TryGetValue(col, out var list) ? list : new List<string>(), expiry);
+                }
+
+                return true;
+            }
+            catch (OracleException ex) when (ex.Number == 904)
+            {
+                _groupingSetsSupported = false;
+                return false;
+            }
+            finally
+            {
+                _columnWarmLock.Release();
+            }
+        }
 
         public async Task<IEnumerable<string>> GetDistinctColumnValuesAsync(
             string columnName,
@@ -285,6 +481,13 @@ namespace RMS.Persitence.Repositories.Oracle
             if (_columnCache.TryGetValue(columnName, out var cached) && DateTime.UtcNow < cached.Expiry)
                 return cached.Values;
 
+            if (await TryWarmAllColumnsAsync(ct) &&
+                _columnCache.TryGetValue(columnName, out cached) &&
+                DateTime.UtcNow < cached.Expiry)
+            {
+                return cached.Values;
+            }
+
             var sql = $"""
                 SELECT DISTINCT TO_CHAR({columnName}) AS VAL
                 FROM pg_mv_req5_world_map
@@ -294,9 +497,12 @@ namespace RMS.Persitence.Repositories.Oracle
 
             try
             {
-                using var conn = CreateConnection();
+                using var conn = CreateOracleConnection();
                 var list = (await conn.QueryAsync<string>(
-                    new CommandDefinition(sql, cancellationToken: ct)))
+                    new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)))
                     .Where(x => !string.IsNullOrWhiteSpace(x))
                     .ToList();
 
@@ -305,7 +511,9 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             catch (OracleException ex) when (ex.Number == 904)
             {
-                return Array.Empty<string>();
+                var empty = new List<string>();
+                _columnCache[columnName] = (empty, DateTime.UtcNow.AddMinutes(30));
+                return empty;
             }
         }
     }
