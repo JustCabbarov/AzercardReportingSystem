@@ -509,13 +509,13 @@ namespace RMS.Persitence.Repositories.Oracle
         public async Task<IEnumerable<string>> GetDistinctCitiesAsync(
             CancellationToken ct = default)
         {
-            if (_cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
                 return _cachedCities;
 
             await _citiesLock.WaitAsync(ct);
             try
             {
-                if (_cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
+                if (OracleRepositoryBase.StaticCacheEnabled && _cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
                     return _cachedCities;
 
                 const string sql = """
@@ -537,8 +537,11 @@ namespace RMS.Persitence.Repositories.Oracle
                     .OrderBy(x => x, StringComparer.Ordinal)
                     .ToList();
 
-                _cachedCities = list;
-                _citiesExpiry = DateTime.UtcNow.AddMinutes(30);
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                {
+                    _cachedCities = list;
+                    _citiesExpiry = DateTime.UtcNow.AddMinutes(30);
+                }
                 return list;
             }
             finally
@@ -554,13 +557,13 @@ namespace RMS.Persitence.Repositories.Oracle
         public async Task<IEnumerable<string>> GetDistinctBanksAsync(
             CancellationToken ct = default)
         {
-            if (_cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
                 return _cachedBanks;
 
             await _banksLock.WaitAsync(ct);
             try
             {
-                if (_cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
+                if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
                     return _cachedBanks;
 
                 const string sql = """
@@ -576,8 +579,11 @@ namespace RMS.Persitence.Repositories.Oracle
                         commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
                         cancellationToken: ct))).ToList();
 
-                _cachedBanks = list;
-                _banksExpiry = DateTime.UtcNow.AddMinutes(30);
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                {
+                    _cachedBanks = list;
+                    _banksExpiry = DateTime.UtcNow.AddMinutes(30);
+                }
                 return list;
             }
             finally
@@ -594,7 +600,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         private async Task<bool> TryWarmAllColumnsAsync(CancellationToken ct)
         {
-            if (!_groupingSetsSupported)
+            if (!OracleRepositoryBase.StaticCacheEnabled || !_groupingSetsSupported)
                 return false;
 
             await _columnWarmLock.WaitAsync(ct);
@@ -837,10 +843,11 @@ namespace RMS.Persitence.Repositories.Oracle
                 return Array.Empty<string>();
 
             var cacheKey = $"{columnName}:{normalizeCity}";
-            if (_columnCache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow < cached.Expiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _columnCache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow < cached.Expiry)
                 return cached.Values;
 
-            if (await TryWarmAllColumnsAsync(ct) &&
+            if (OracleRepositoryBase.StaticCacheEnabled &&
+                await TryWarmAllColumnsAsync(ct) &&
                 _columnCache.TryGetValue(cacheKey, out cached) &&
                 DateTime.UtcNow < cached.Expiry)
             {
@@ -874,13 +881,15 @@ namespace RMS.Persitence.Repositories.Oracle
                         .Where(x => !string.IsNullOrWhiteSpace(x))
                         .ToList();
 
-                _columnCache[cacheKey] = (list, DateTime.UtcNow.AddMinutes(30));
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                    _columnCache[cacheKey] = (list, DateTime.UtcNow.AddMinutes(30));
                 return list;
             }
             catch (OracleException ex) when (ex.Number == 904)
             {
                 var empty = new List<string>();
-                _columnCache[cacheKey] = (empty, DateTime.UtcNow.AddMinutes(30));
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                    _columnCache[cacheKey] = (empty, DateTime.UtcNow.AddMinutes(30));
                 return empty;
             }
         }

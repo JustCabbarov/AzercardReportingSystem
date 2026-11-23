@@ -239,13 +239,13 @@ public class CardDashboardRepository : ICardDashboardRepository
 
     public async Task<FilterLookupResponse> GetFilterLookupsAsync(CancellationToken ct = default)
     {
-        if (_cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
+        if (OracleRepositoryBase.StaticCacheEnabled && _cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
             return _cachedLookups;
 
         await _lookupsLock.WaitAsync(ct);
         try
         {
-            if (_cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
                 return _cachedLookups;
 
             async Task<List<string>> QueryColAsync(string col)
@@ -278,8 +278,11 @@ public class CardDashboardRepository : ICardDashboardRepository
                 TargetBankNames    = await tbTask,
             };
 
-            _cachedLookups = response;
-            _lookupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+            if (OracleRepositoryBase.StaticCacheEnabled)
+            {
+                _cachedLookups = response;
+                _lookupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+            }
             return response;
         }
         finally

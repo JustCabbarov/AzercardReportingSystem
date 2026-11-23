@@ -57,6 +57,8 @@ namespace RMS.Persitence.Repositories.Oracle
 
     public abstract class OracleRepositoryBase
     {
+        public static volatile bool StaticCacheEnabled = true;
+
         private readonly string _connectionString;
 
         protected OracleRepositoryBase(IConfiguration configuration)

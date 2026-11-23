@@ -383,7 +383,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         private async Task<bool> TryWarmAllColumnsAsync(CancellationToken ct)
         {
-            if (!_groupingSetsSupported)
+            if (!OracleRepositoryBase.StaticCacheEnabled || !_groupingSetsSupported)
                 return false;
 
             await _columnWarmLock.WaitAsync(ct);
@@ -478,10 +478,11 @@ namespace RMS.Persitence.Repositories.Oracle
             if (!AllowedFilterColumns.Contains(columnName))
                 return Array.Empty<string>();
 
-            if (_columnCache.TryGetValue(columnName, out var cached) && DateTime.UtcNow < cached.Expiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _columnCache.TryGetValue(columnName, out var cached) && DateTime.UtcNow < cached.Expiry)
                 return cached.Values;
 
-            if (await TryWarmAllColumnsAsync(ct) &&
+            if (OracleRepositoryBase.StaticCacheEnabled &&
+                await TryWarmAllColumnsAsync(ct) &&
                 _columnCache.TryGetValue(columnName, out cached) &&
                 DateTime.UtcNow < cached.Expiry)
             {
@@ -506,13 +507,15 @@ namespace RMS.Persitence.Repositories.Oracle
                     .Where(x => !string.IsNullOrWhiteSpace(x))
                     .ToList();
 
-                _columnCache[columnName] = (list, DateTime.UtcNow.AddMinutes(30));
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                    _columnCache[columnName] = (list, DateTime.UtcNow.AddMinutes(30));
                 return list;
             }
             catch (OracleException ex) when (ex.Number == 904)
             {
                 var empty = new List<string>();
-                _columnCache[columnName] = (empty, DateTime.UtcNow.AddMinutes(30));
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                    _columnCache[columnName] = (empty, DateTime.UtcNow.AddMinutes(30));
                 return empty;
             }
         }

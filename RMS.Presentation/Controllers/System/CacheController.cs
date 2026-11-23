@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.OutputCaching;
 using Microsoft.Extensions.Options;
 using RMS.Application.Caching;
+using RMS.Persitence.Repositories.Oracle;
 using RMS.Presentation.BackgroundServices;
 using RMS.Presentation.Caching;
 
@@ -40,10 +41,13 @@ public sealed class CacheController : ControllerBase
 
         return Ok(new
         {
+            cacheEnabled = _options.Enabled,
             outputCache = new
             {
+                enabled = _options.Enabled,
                 hits = snap.Hits,
                 misses = snap.Misses,
+                bypasses = snap.Bypasses,
                 hitRatioPct = snap.HitRatioPct,
                 defaultTtlMinutes = _options.DefaultExpirationMinutes,
                 lookupTtlMinutes = _options.LookupExpirationMinutes,
@@ -52,13 +56,16 @@ public sealed class CacheController : ControllerBase
             },
             memoryCache = new
             {
+                enabled = memStats.Enabled,
                 activeKeys = memStats.ActiveKeys,
                 hits = memStats.Hits,
-                misses = memStats.Misses
+                misses = memStats.Misses,
+                bypasses = memStats.Bypasses
             },
+            staticRepoCacheEnabled = OracleRepositoryBase.StaticCacheEnabled,
             warmup = new
             {
-                enabledOnStartup = _options.WarmupOnStartup,
+                enabledOnStartup = _options.WarmupOnStartup && _options.Enabled,
                 lastWarmupAt = snap.LastWarmupAt,
                 lastWarmupDurationMs = snap.LastWarmupDurationMs,
                 warmedEndpointsCount = snap.WarmedEndpointsCount

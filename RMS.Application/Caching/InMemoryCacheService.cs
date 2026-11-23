@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
 
 namespace RMS.Application.Caching;
 
@@ -14,10 +15,25 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
 
     private long _hits;
     private long _misses;
+    private long _bypasses;
 
-    public InMemoryCacheService(IMemoryCache cache)
+    public bool IsEnabled { get; }
+
+    public InMemoryCacheService(IMemoryCache cache, IConfiguration? configuration = null)
     {
         _cache = cache;
+        var raw = configuration?["CACHE_ENABLED"]
+            ?? Environment.GetEnvironmentVariable("CACHE_ENABLED")
+            ?? configuration?["InMemoryCache:Enabled"];
+        IsEnabled = ParseEnabled(raw, defaultValue: true);
+    }
+
+    private static bool ParseEnabled(string? raw, bool defaultValue)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return defaultValue;
+
+        return raw.Trim().ToLowerInvariant() is not ("false" or "0" or "off" or "no");
     }
 
     public async Task<T> GetOrCreateAsync<T>(
@@ -26,6 +42,14 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
         TimeSpan? ttl = null,
         CancellationToken ct = default)
     {
+        if (!IsEnabled)
+        {
+            Interlocked.Increment(ref _bypasses);
+            using var bypassCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            bypassCts.CancelAfter(TimeSpan.FromSeconds(180));
+            return await factory(bypassCts.Token);
+        }
+
         if (_cache.TryGetValue(key, out T? cached) && cached is not null)
         {
             Interlocked.Increment(ref _hits);
@@ -96,6 +120,10 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
     }
 
     public InMemoryCacheStats GetStats()
-        => new(_keys.Count, Interlocked.Read(ref _hits), Interlocked.Read(ref _misses));
+        => new(
+            _keys.Count,
+            Interlocked.Read(ref _hits),
+            Interlocked.Read(ref _misses),
+            Interlocked.Read(ref _bypasses),
+            IsEnabled);
 }
-

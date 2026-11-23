@@ -211,13 +211,13 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public async Task<IEnumerable<(string Hash, string Name)>> GetDistinctBanksAsync(CancellationToken ct = default)
         {
-            if (_cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
                 return _cachedBanks;
 
             await _banksLock.WaitAsync(ct);
             try
             {
-                if (_cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
+                if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
                     return _cachedBanks;
 
                 const string sqlWithJoin = """
@@ -291,8 +291,11 @@ namespace RMS.Persitence.Repositories.Oracle
                     }
                 }
 
-                _cachedBanks = result;
-                _banksCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                {
+                    _cachedBanks = result;
+                    _banksCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                }
                 return result;
             }
             finally
@@ -303,13 +306,13 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public async Task<IEnumerable<(string Hash, string Name)>> GetDistinctMccGroupsAsync(CancellationToken ct = default)
         {
-            if (_cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
                 return _cachedMccGroups;
 
             await _mccGroupsLock.WaitAsync(ct);
             try
             {
-                if (_cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
+                if (OracleRepositoryBase.StaticCacheEnabled && _cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
                     return _cachedMccGroups;
 
                 const string sqlWithJoin = """
@@ -369,8 +372,11 @@ namespace RMS.Persitence.Repositories.Oracle
                     }
                 }
 
-                _cachedMccGroups = result;
-                _mccGroupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                {
+                    _cachedMccGroups = result;
+                    _mccGroupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                }
                 return result;
             }
             finally

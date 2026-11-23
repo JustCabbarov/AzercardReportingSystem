@@ -69,9 +69,22 @@ namespace RMS.Presentation
             // IN-MEMORY OUTPUT CACHE (Oracle BI queries, 600M-row optimization)
             var cacheSection = builder.Configuration.GetSection(InMemoryCacheOptions.SectionName);
             var cacheConfig = cacheSection.Get<InMemoryCacheOptions>() ?? new InMemoryCacheOptions();
+            var rawKillSwitch = builder.Configuration["CACHE_ENABLED"]
+                ?? Environment.GetEnvironmentVariable("CACHE_ENABLED");
+            if (!string.IsNullOrWhiteSpace(rawKillSwitch))
+            {
+                cacheConfig.Enabled = rawKillSwitch.Trim().ToLowerInvariant()
+                    is not ("false" or "0" or "off" or "no");
+            }
+            RMS.Persitence.Repositories.Oracle.OracleRepositoryBase.StaticCacheEnabled = cacheConfig.Enabled;
+
             var cacheStats = new CacheStatsTracker();
 
-            builder.Services.Configure<InMemoryCacheOptions>(cacheSection);
+            builder.Services.Configure<InMemoryCacheOptions>(opts =>
+            {
+                cacheSection.Bind(opts);
+                opts.Enabled = cacheConfig.Enabled;
+            });
             builder.Services.AddSingleton(cacheStats);
             builder.Services.AddSingleton<OracleCacheWarmupService>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<OracleCacheWarmupService>());
@@ -182,6 +195,29 @@ namespace RMS.Presentation
 
             app.UseExceptionHandler();
 
+            // Read-only HEAD -> GET bridge only for GET endpoints (Stream.Null discards body, auth & POST/PUT/DELETE unaffected).
+            app.Use(async (context, next) =>
+            {
+                if (!HttpMethods.IsHead(context.Request.Method))
+                {
+                    await next();
+                    return;
+                }
+
+                var originalBody = context.Response.Body;
+                context.Request.Method = HttpMethods.Get;
+                context.Response.Body = Stream.Null;
+                try
+                {
+                    await next();
+                }
+                finally
+                {
+                    context.Request.Method = HttpMethods.Head;
+                    context.Response.Body = originalBody;
+                }
+            });
+
             app.UseSwagger();
             app.UseSwaggerUI();
 
@@ -191,9 +227,38 @@ namespace RMS.Presentation
             app.UseAuthentication();
             app.UseAuthorization();
             app.UseResponseCompression();
+
+            if (!cacheConfig.Enabled)
+            {
+                app.Use(async (context, next) =>
+                {
+                    if (context.Request.Path.StartsWithSegments("/api") &&
+                        (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)))
+                    {
+                        context.Response.OnStarting(() =>
+                        {
+                            if (!context.Response.Headers.ContainsKey("X-Cache"))
+                                context.Response.Headers["X-Cache"] = "BYPASS";
+                            if (!context.Response.Headers.ContainsKey("Cache-Control"))
+                                context.Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate";
+                            return Task.CompletedTask;
+                        });
+                    }
+                    await next();
+                });
+            }
+
             app.UseOutputCache();
 
             app.MapControllers();
+
+            Log.Information(
+                "Cache kill-switch status: CACHE_ENABLED={Enabled} (OutputCache={OutputCache}, MemoryCache={MemoryCache}, StaticRepoCache={StaticRepoCache}, Warmup={Warmup})",
+                cacheConfig.Enabled,
+                cacheConfig.Enabled,
+                cacheConfig.Enabled,
+                RMS.Persitence.Repositories.Oracle.OracleRepositoryBase.StaticCacheEnabled,
+                cacheConfig.Enabled && cacheConfig.WarmupOnStartup);
 
             app.Run();
         }

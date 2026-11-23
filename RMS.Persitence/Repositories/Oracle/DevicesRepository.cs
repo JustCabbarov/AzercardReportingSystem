@@ -51,14 +51,14 @@ namespace RMS.Persitence.Repositories.Oracle
             if (!allowedColumns.Contains(col))
                 throw new ArgumentException($"Namelum dimension: {dimension}");
 
-            if (_filterCache.TryGetValue(col, out var cached) && DateTime.UtcNow < cached.Expiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _filterCache.TryGetValue(col, out var cached) && DateTime.UtcNow < cached.Expiry)
                 return cached.Data;
 
             var colLock = _filterLocks.GetOrAdd(col, _ => new SemaphoreSlim(1, 1));
             await colLock.WaitAsync();
             try
             {
-                if (_filterCache.TryGetValue(col, out cached) && DateTime.UtcNow < cached.Expiry)
+                if (OracleRepositoryBase.StaticCacheEnabled && _filterCache.TryGetValue(col, out cached) && DateTime.UtcNow < cached.Expiry)
                     return cached.Data;
 
                 var sql = $"SELECT DISTINCT {col} AS dim_value FROM mv_devices_base WHERE {col} IS NOT NULL ORDER BY {col}";
@@ -67,7 +67,8 @@ namespace RMS.Persitence.Repositories.Oracle
                 var list = (await db.QueryAsync<FilterValue>(new CommandDefinition(
                     sql,
                     commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds))).ToList();
-                _filterCache[col] = (DateTime.UtcNow.AddMinutes(30), list);
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                    _filterCache[col] = (DateTime.UtcNow.AddMinutes(30), list);
                 return list;
             }
             finally

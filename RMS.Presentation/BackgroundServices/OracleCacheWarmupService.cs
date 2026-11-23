@@ -62,6 +62,12 @@ public sealed class OracleCacheWarmupService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!_options.Enabled)
+        {
+            _logger.LogInformation("Oracle cache warmup atlandı: CACHE_ENABLED=false.");
+            return;
+        }
+
         if (!_options.WarmupOnStartup || !_runOnStartup)
             return;
 

@@ -120,13 +120,13 @@ namespace RMS.Persistence.Repositories.Cards
         // ─────────────────────────────────────────────
         public async Task<FilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default)
         {
-            if (_cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
+            if (OracleRepositoryBase.StaticCacheEnabled && _cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
                 return _cachedFilterOptions;
 
             await _filterOptionsLock.WaitAsync(ct);
             try
             {
-                if (_cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
+                if (OracleRepositoryBase.StaticCacheEnabled && _cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
                     return _cachedFilterOptions;
 
                 async Task<List<string>> QueryDistinctAsync(string col)
@@ -179,8 +179,11 @@ namespace RMS.Persistence.Repositories.Cards
                     MaxMonth            = minMax.max_month
                 };
 
-                _cachedFilterOptions = response;
-                _filterOptionsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                {
+                    _cachedFilterOptions = response;
+                    _filterOptionsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                }
                 return response;
             }
             finally
