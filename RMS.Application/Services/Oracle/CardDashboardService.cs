@@ -51,6 +51,7 @@ namespace RMS.Application.Services.Oracle
         {
             var endDate = filter.DateTo ?? DateTime.Today;
             var historyStart = new DateTime(endDate.Year, endDate.Month, 1).AddMonths(-24);
+            var historyEndMonth = new DateTime(endDate.Year, endDate.Month, 1);
 
             var needsSeparateHistory =
                 filter.DateGrouping == DateGrouping.Monthly &&
@@ -60,8 +61,53 @@ namespace RMS.Application.Services.Oracle
             List<TrendPoint> trend;
             List<TrendPoint> historyTrend;
 
-            if (needsSeparateHistory)
+            if (needsSeparateHistory && filter.DateFrom is null && filter.DateTo is null)
             {
+                trend = await _repo.GetTrendAsync(filter);
+                historyTrend = trend
+                    .Where(t => !t.IsForecast && t.PeriodDate >= historyStart && t.PeriodDate <= historyEndMonth)
+                    .ToList();
+            }
+            else if (needsSeparateHistory && filter.DateFrom is not null &&
+                     (filter.DateTo is null || filter.DateFrom.Value.Date <= filter.DateTo.Value.Date))
+            {
+                var reqStart = new DateTime(filter.DateFrom.Value.Year, filter.DateFrom.Value.Month, 1);
+                var unionPoints = await _repo.GetTrendAsync(new DashboardFilterRequest
+                {
+                    DateFrom         = historyStart,
+                    DateTo           = filter.DateTo,
+                    DateGrouping     = filter.DateGrouping,
+                    RoundTo          = filter.RoundTo,
+                    TargetBankName   = filter.TargetBankName,
+                    TransGroup       = filter.TransGroup,
+                    CardTypeCategory = filter.CardTypeCategory,
+                    PaymentSystem    = filter.PaymentSystem,
+                    PaymentType      = filter.PaymentType,
+                    OperationType    = filter.OperationType,
+                    TokenStatus      = filter.TokenStatus,
+                    IsContactless    = filter.IsContactless
+                });
+
+                historyTrend = unionPoints
+                    .Where(t => !t.IsForecast && t.PeriodDate >= historyStart && t.PeriodDate <= historyEndMonth)
+                    .ToList();
+
+                trend = unionPoints
+                    .Where(t => t.PeriodDate >= reqStart)
+                    .ToList();
+
+                // Reset window LAG fields on the first sliced point to match the standalone range query
+                if (trend.Count > 0)
+                {
+                    trend[0].PrevAmount = null;
+                    trend[0].PrevTxCount = null;
+                    trend[0].AmountChangePct = null;
+                    trend[0].TxChangePct = null;
+                }
+            }
+            else if (needsSeparateHistory)
+            {
+                // Inverted DateFrom > DateTo fallback
                 var trendTask = _repo.GetTrendAsync(filter);
                 var historyTask = _repo.GetTrendAsync(new DashboardFilterRequest
                 {

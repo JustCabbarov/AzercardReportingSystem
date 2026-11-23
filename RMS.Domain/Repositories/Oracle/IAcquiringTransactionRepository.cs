@@ -16,6 +16,7 @@ namespace RMS.Domain.Repositories.Oracle
         Task<List<TransGroupItem>> GetTransGroupChartAsync(AcquiringDeviceFilter f);
         Task<List<PaymentSystemItem>> GetPaymentSystemChartAsync(AcquiringDeviceFilter f);
         Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r);
+        Task<(AcqTrendResponse Trend, AcqTrendResponse History)> GetTrendWithHistoryAsync(AcquiringTrendRequest r, DateTime historyStart, DateTime historyEnd);
         Task<List<BankItem>> GetSourceBankChartAsync(AcquiringDeviceFilter f);
         Task<List<BankItem>> GetTargetBankChartAsync(AcquiringDeviceFilter f);
         Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f);

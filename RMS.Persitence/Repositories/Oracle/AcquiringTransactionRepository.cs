@@ -434,6 +434,130 @@ namespace RMS.Persitence.Repositories.Oracle
             return new AcqTrendResponse { Series = series };
         }
 
+        private static string GetConditionalValueExpr(string? category, string cond) => (category?.Trim().ToLowerInvariant()) switch
+        {
+            "count" => $"SUM(CASE WHEN {cond} THEN transaction_count END)",
+            "avg" or "average" =>
+                $"CASE WHEN COALESCE(SUM(CASE WHEN {cond} THEN transaction_count END), 0) = 0 THEN 0 " +
+                $"ELSE SUM(CASE WHEN {cond} THEN local_amount END) / NULLIF(SUM(CASE WHEN {cond} THEN transaction_count END), 0) END",
+            _ => $"SUM(CASE WHEN {cond} THEN local_amount END)"
+        };
+
+        public async Task<(AcqTrendResponse Trend, AcqTrendResponse History)> GetTrendWithHistoryAsync(
+            AcquiringTrendRequest r, DateTime historyStart, DateTime historyEnd)
+        {
+            var dim = SafeDim(r.Dimension);
+            var unionFilter = new FilterBuilder()
+                .AddList("m.acquiring_device_type_calc", "DeviceTypes", r.AcquiringDeviceTypes)
+                .AddList("m.trans_group", "TransGroups", r.TransGroups)
+                .AddList("m.operation_type", "OpTypes", r.OperationTypes)
+                .AddList("m.token_status", "TokenStat", r.TokenStatuses)
+                .AddList("m.mcc", "Mcc", r.Mccs)
+                .AddList("m.is_acquiring_category", "AcqCat", r.AcquiringCategories)
+                .AddList("m.target_bank_name", "TgtBank", r.TargetBankNames)
+                .AddList("m.source_bank_name", "SrcBank", r.SourceBankNames)
+                .AddList("m.target_city", "TgtCity", r.TargetCities)
+                .AddList("m.payment_system", "PaySys", r.PaymentSystems)
+                .AddList("m.is_contactless", "Contactless", r.ContactlessStatuses);
+
+            if (r.DimValues?.Count > 0)
+                unionFilter.AddList($"m.{dim}", "DimValues", r.DimValues);
+
+            var dp = new DynamicParameters(unionFilter.Parameters);
+            var histFrom = historyStart.Date;
+            var histToExcl = historyEnd.Date.AddDays(1);
+            dp.Add("HistFromDate", histFrom);
+            dp.Add("HistToDate", histToExcl);
+
+            if (r.FromDate is not null)
+            {
+                var reqFrom = r.FromDate.Value.Date;
+                var unionFrom = reqFrom < histFrom ? reqFrom : histFrom;
+                unionFilter.Add("m.report_date >= :UnionFromDate", "UnionFromDate", unionFrom);
+                dp.Add("UnionFromDate", unionFrom);
+                dp.Add("ReqFromDate", reqFrom);
+            }
+
+            if (r.ToDate is not null)
+            {
+                var reqToExcl = r.ToDate.Value.Date.AddDays(1);
+                var unionTo = reqToExcl > histToExcl ? reqToExcl : histToExcl;
+                unionFilter.Add("m.report_date < :UnionToDate", "UnionToDate", unionTo);
+                dp.Add("UnionToDate", unionTo);
+                dp.Add("ReqToDate", reqToExcl);
+            }
+
+            var reqConds = new List<string>();
+            if (r.FromDate is not null) reqConds.Add("m.report_date >= :ReqFromDate");
+            if (r.ToDate is not null) reqConds.Add("m.report_date < :ReqToDate");
+            var reqCond = reqConds.Count > 0 ? string.Join(" AND ", reqConds) : "1=1";
+            const string histCond = "m.report_date >= :HistFromDate AND m.report_date < :HistToDate";
+
+            var divisor = IsCountCategory(r.Category) ? 1m : GetDivisor(r.AmountUnit);
+            dp.Add("Divisor", divisor);
+
+            var reqValExpr = GetConditionalValueExpr(r.Category, reqCond);
+            var histValExpr = GetConditionalValueExpr(r.Category, histCond);
+
+            var sql = $"""
+            SELECT
+                {dim}                              AS series_label,
+                period_month                       AS period,
+                COUNT(CASE WHEN {reqCond} THEN 1 END) AS req_cnt,
+                ROUND({reqValExpr} / :Divisor, 2)     AS req_actual,
+                COUNT(CASE WHEN {histCond} THEN 1 END) AS hist_cnt,
+                ROUND({histValExpr} / :Divisor, 2)    AS hist_actual
+            FROM mv_acquiring_device_transaction m
+            {unionFilter.WhereClause}
+            GROUP BY {dim}, period_month
+            ORDER BY {dim}, period_month
+            """;
+
+            using var db = Connect();
+            var rows = (await db.QueryAsync<AcqTrendWithHistoryDbRow>(sql, dp)).ToList();
+
+            var trendSeries = rows
+                .Where(x => x.Req_Cnt > 0)
+                .GroupBy(x => x.Series_Label ?? "")
+                .Select(g => new AcqTrendSeries
+                {
+                    Label = g.Key,
+                    Points = g.Select(x => new AcqTrendPoint
+                    {
+                        Period = x.Period,
+                        Actual = x.Req_Actual ?? 0m
+                    }).ToList()
+                }).ToList();
+
+            var historySeries = rows
+                .Where(x => x.Hist_Cnt > 0)
+                .GroupBy(x => x.Series_Label ?? "")
+                .Select(g => new AcqTrendSeries
+                {
+                    Label = g.Key,
+                    Points = g.Select(x => new AcqTrendPoint
+                    {
+                        Period = x.Period,
+                        Actual = x.Hist_Actual ?? 0m
+                    }).ToList()
+                }).ToList();
+
+            return (
+                new AcqTrendResponse { Series = trendSeries },
+                new AcqTrendResponse { Series = historySeries }
+            );
+        }
+
+        private record AcqTrendWithHistoryDbRow
+        {
+            public string? Series_Label { get; set; }
+            public DateTime Period { get; set; }
+            public long Req_Cnt { get; set; }
+            public decimal? Req_Actual { get; set; }
+            public long Hist_Cnt { get; set; }
+            public decimal? Hist_Actual { get; set; }
+        }
+
         private record AcqTrendDbRow
         {
             public string? Series_Label { get; set; }

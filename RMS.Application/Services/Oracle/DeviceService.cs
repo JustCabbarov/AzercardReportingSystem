@@ -110,7 +110,35 @@ namespace RMS.Application.Services.Oracle
             DeviceTrendResponse response;
             DeviceTrendResponse? historyResponse = null;
 
-            if (r.DateFrom > historyStart)
+            var reqStartMonth = new DateTime(r.DateFrom.Year, r.DateFrom.Month, 1);
+            var reqEndMonth = new DateTime(r.DateTo.Year, r.DateTo.Month, 1);
+
+            if (r.DateFrom > historyStart && reqStartMonth <= reqEndMonth)
+            {
+                var unionResponse = await _repo.GetTrendAsync(new DeviceTrendRequest
+                {
+                    DateFrom        = historyStart,
+                    DateTo          = endDate,
+                    Dimension       = r.Dimension,
+                    DimensionValues = r.DimensionValues
+                });
+
+                historyResponse = unionResponse;
+                response = new DeviceTrendResponse
+                {
+                    Series = unionResponse.Series
+                        .Select(s => new DeviceTrendSeries
+                        {
+                            Label  = s.Label,
+                            Points = s.Points
+                                .Where(p => p.Period >= reqStartMonth && p.Period <= reqEndMonth)
+                                .ToList()
+                        })
+                        .Where(s => s.Points.Count > 0)
+                        .ToList()
+                };
+            }
+            else if (r.DateFrom > historyStart)
             {
                 var responseTask = _repo.GetTrendAsync(r);
                 var historyTask = _repo.GetTrendAsync(new DeviceTrendRequest

@@ -73,33 +73,7 @@ public class AcquiringDeviceService : IAcquiringDeviceService
 
         if (needsSeparateHistory)
         {
-            var historyRequest = new AcquiringTrendRequest
-            {
-                FromDate             = historyStart,
-                ToDate               = endDate,
-                Category             = r.Category,
-                AmountUnit           = r.AmountUnit,
-                AcquiringDeviceTypes = r.AcquiringDeviceTypes,
-                TransGroups          = r.TransGroups,
-                OperationTypes       = r.OperationTypes,
-                TokenStatuses        = r.TokenStatuses,
-                Mccs                 = r.Mccs,
-                AcquiringCategories  = r.AcquiringCategories,
-                TargetBankNames      = r.TargetBankNames,
-                SourceBankNames      = r.SourceBankNames,
-                TargetCities         = r.TargetCities,
-                PaymentSystems       = r.PaymentSystems,
-                ContactlessStatuses  = r.ContactlessStatuses,
-                Dimension            = r.Dimension,
-                DimValues            = r.DimValues,
-                Granularity          = "month"
-            };
-
-            var trendTask = _repo.GetTrendAsync(r);
-            var historyTask = _repo.GetTrendAsync(historyRequest);
-            await Task.WhenAll(trendTask, historyTask);
-            trendResponse = await trendTask;
-            historyResponse = await historyTask;
+            (trendResponse, historyResponse) = await _repo.GetTrendWithHistoryAsync(r, historyStart, endDate);
         }
         else
         {
