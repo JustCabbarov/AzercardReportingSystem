@@ -40,8 +40,8 @@ namespace RMS.Persitence.Repositories.Oracle
             SOURCE_CHANNEL                      AS SourceChannel,
             OPERATION_TYPE                      AS OperationType,
             SOURCE_COUNTRY_CATEGORY             AS SourceCountryCategory,
-            CASE WHEN TO_CHAR(IS_ACQUIRING) = '1' THEN 1 WHEN TO_CHAR(IS_ACQUIRING) = '0' THEN 0 ELSE NULL END AS IsAcquiring,
-            CASE WHEN TO_CHAR(IS_ISSUING) = '1' THEN 1 WHEN TO_CHAR(IS_ISSUING) = '0' THEN 0 ELSE NULL END     AS IsIssuing,
+            CASE WHEN TRIM(TO_CHAR(IS_ACQUIRING)) = '1' THEN 1 WHEN TRIM(TO_CHAR(IS_ACQUIRING)) = '0' THEN 0 ELSE NULL END AS IsAcquiring,
+            CASE WHEN TRIM(TO_CHAR(IS_ISSUING)) = '1' THEN 1 WHEN TRIM(TO_CHAR(IS_ISSUING)) = '0' THEN 0 ELSE NULL END     AS IsIssuing,
             TOTAL_AMOUNT                        AS TotalAmount,
             TOTAL_COUNT                         AS TotalCount,
             TOTAL_LOCAL_AMOUNT                  AS TotalLocalAmount,
@@ -66,6 +66,8 @@ namespace RMS.Persitence.Repositories.Oracle
             DateTime? startDate = null,
             DateTime? endDate = null)
         {
+            var effectiveIsIssuing = (isIssuing is null && isAcquiring is null) ? 1 : isIssuing;
+
             var filter = new FilterBuilder()
                 .AddString("BANK_NAME = :BankName", "BankName", bankName)
                 .AddString("MCC_GROUP = :MccGroup", "MccGroup", mccGroup)
@@ -73,8 +75,8 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddString("OPERATION_TYPE = :OperationType", "OperationType", operationType)
                 .AddString("SOURCE_CITY_CATEGORY = :CityCategory", "CityCategory", sourceCityCategory)
                 .AddString("SOURCE_COUNTRY_CATEGORY = :CountryCategory", "CountryCategory", sourceCountryCategory)
-                .AddString("IS_ACQUIRING = :IsAcquiring", "IsAcquiring", isAcquiring?.ToString())
-                .AddString("IS_ISSUING = :IsIssuing", "IsIssuing", isIssuing?.ToString())
+                .AddString("TRIM(TO_CHAR(IS_ACQUIRING)) = :IsAcquiring", "IsAcquiring", isAcquiring?.ToString())
+                .AddString("TRIM(TO_CHAR(IS_ISSUING)) = :IsIssuing", "IsIssuing", effectiveIsIssuing?.ToString())
                 .AddMonth("REPORT_MONTH", "Month", month);
 
             if (startDate is not null)
@@ -84,6 +86,9 @@ namespace RMS.Persitence.Repositories.Oracle
             if (endDate is not null)
                 filter.Add("REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
                     new DateTime(endDate.Value.Year, endDate.Value.Month, 1));
+
+            if (month is null && startDate is null && endDate is null)
+                filter.AddRaw("REPORT_MONTH = (SELECT MAX(REPORT_MONTH) FROM pg_mv_req8_sector_spend)");
 
             var baseSql = SelectColumns + $" {filter.WhereClause}";
 
@@ -108,14 +113,14 @@ namespace RMS.Persitence.Repositories.Oracle
                     SOURCE_CHANNEL                                                      AS SourceChannel,
                     OPERATION_TYPE                                                      AS OperationType,
                     SOURCE_COUNTRY_CATEGORY                                             AS SourceCountryCategory,
-                    CASE WHEN TO_CHAR(IS_ACQUIRING) = '1' THEN 1 WHEN TO_CHAR(IS_ACQUIRING) = '0' THEN 0 ELSE NULL END AS IsAcquiring,
-                    CASE WHEN TO_CHAR(IS_ISSUING) = '1' THEN 1 WHEN TO_CHAR(IS_ISSUING) = '0' THEN 0 ELSE NULL END     AS IsIssuing,
+                    CASE WHEN TRIM(TO_CHAR(IS_ACQUIRING)) = '1' THEN 1 WHEN TRIM(TO_CHAR(IS_ACQUIRING)) = '0' THEN 0 ELSE NULL END AS IsAcquiring,
+                    CASE WHEN TRIM(TO_CHAR(IS_ISSUING)) = '1' THEN 1 WHEN TRIM(TO_CHAR(IS_ISSUING)) = '0' THEN 0 ELSE NULL END     AS IsIssuing,
                     SUM(TOTAL_AMOUNT)                                                   AS TotalAmount,
                     SUM(TOTAL_COUNT)                                                    AS TotalCount,
                     SUM(TOTAL_LOCAL_AMOUNT)                                             AS TotalLocalAmount,
                     ROUND(SUM(TOTAL_AMOUNT) / NULLIF(SUM(TOTAL_COUNT), 0), 2)           AS AvgTicket,
                     ROUND(SUM(TOTAL_LOCAL_AMOUNT) / NULLIF(SUM(TOTAL_AMOUNT), 0) * 100, 2) AS LocalRatioPct,
-                    MAX(SECTOR_MARKET_SHARE_PCT)                                        AS SectorMarketSharePct
+                    ROUND(RATIO_TO_REPORT(SUM(TOTAL_AMOUNT)) OVER () * 100, 4)          AS SectorMarketSharePct
                 FROM pg_mv_req8_sector_spend
                 {filter.WhereClause}
                 GROUP BY
@@ -126,8 +131,8 @@ namespace RMS.Persitence.Repositories.Oracle
                     SOURCE_CHANNEL,
                     OPERATION_TYPE,
                     SOURCE_COUNTRY_CATEGORY,
-                    CASE WHEN TO_CHAR(IS_ACQUIRING) = '1' THEN 1 WHEN TO_CHAR(IS_ACQUIRING) = '0' THEN 0 ELSE NULL END,
-                    CASE WHEN TO_CHAR(IS_ISSUING) = '1' THEN 1 WHEN TO_CHAR(IS_ISSUING) = '0' THEN 0 ELSE NULL END
+                    CASE WHEN TRIM(TO_CHAR(IS_ACQUIRING)) = '1' THEN 1 WHEN TRIM(TO_CHAR(IS_ACQUIRING)) = '0' THEN 0 ELSE NULL END,
+                    CASE WHEN TRIM(TO_CHAR(IS_ISSUING)) = '1' THEN 1 WHEN TRIM(TO_CHAR(IS_ISSUING)) = '0' THEN 0 ELSE NULL END
                 ORDER BY SUM(TOTAL_AMOUNT) DESC
                 """;
             using var conn = CreateOracleConnection();
@@ -185,7 +190,8 @@ namespace RMS.Persitence.Repositories.Oracle
         {
             var filter = new FilterBuilder()
                 .Add("BANK_NAME = :BankName", "BankName", bankName)
-                .Add("MCC_GROUP = :MccGroup", "MccGroup", mccGroup);
+                .Add("MCC_GROUP = :MccGroup", "MccGroup", mccGroup)
+                .AddRaw("TRIM(TO_CHAR(IS_ISSUING)) = '1'");
 
             var sql = $"""
             SELECT
