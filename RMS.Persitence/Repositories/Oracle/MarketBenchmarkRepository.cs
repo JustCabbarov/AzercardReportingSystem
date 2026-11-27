@@ -9,7 +9,23 @@ namespace RMS.Persitence.Repositories.Oracle
     {
         public MarketBenchmarkRepository(IConfiguration configuration) : base(configuration) { }
 
-        private const string NormalizedCellCte = """
+        private const string LatestNonEmptyBenchmarkMonthSubquery = """
+            COALESCE(
+                (SELECT MAX(REPORT_MONTH) FROM pg_mv_req7_benchmark WHERE BANK_TRANS_AMOUNT > 0 AND BANK_CARD_COUNT > 0),
+                (SELECT MAX(REPORT_MONTH) FROM pg_mv_req7_benchmark WHERE BANK_TRANS_AMOUNT > 0 OR BANK_CARD_COUNT > 0),
+                (SELECT MAX(REPORT_MONTH) FROM pg_mv_req7_benchmark)
+            )
+            """;
+
+        private const string CellWeightExpr = """
+            CASE
+                WHEN SUM(b.BANK_CARD_COUNT) OVER (PARTITION BY b.REPORT_MONTH, b.BANK_NAME) > 0
+                    THEN b.BANK_CARD_COUNT / SUM(b.BANK_CARD_COUNT) OVER (PARTITION BY b.REPORT_MONTH, b.BANK_NAME)
+                ELSE 1.0 / NULLIF(COUNT(*) OVER (PARTITION BY b.REPORT_MONTH, b.BANK_NAME), 0)
+            END
+            """;
+
+        private const string NormalizedCellCte = $"""
         WITH bank_issuing_monthly AS (
             SELECT
                 REPORT_MONTH AS BIM_MONTH,
@@ -29,10 +45,10 @@ namespace RMS.Persitence.Repositories.Oracle
                 b.PRODUCT_TYPE      AS CB_PRODUCT,
                 b.BANK_CARD_COUNT   AS CB_CARDS,
                 COALESCE(i.BANK_MONTH_AMOUNT, b.BANK_TRANS_AMOUNT)
-                    * NVL(b.BANK_CARD_COUNT / NULLIF(SUM(b.BANK_CARD_COUNT) OVER (PARTITION BY b.REPORT_MONTH, b.BANK_NAME), 0), 0) AS CELL_TRANS_AMOUNT,
+                    * NVL({CellWeightExpr}, 0) AS CELL_TRANS_AMOUNT,
                 ROUND(
                     COALESCE(i.BANK_MONTH_COUNT, b.BANK_TRANS_COUNT)
-                    * NVL(b.BANK_CARD_COUNT / NULLIF(SUM(b.BANK_CARD_COUNT) OVER (PARTITION BY b.REPORT_MONTH, b.BANK_NAME), 0), 0)
+                    * NVL({CellWeightExpr}, 0)
                 ) AS CELL_TRANS_COUNT
             FROM pg_mv_req7_benchmark b
             LEFT JOIN bank_issuing_monthly i
@@ -86,7 +102,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddMonth("REPORT_MONTH", "Month", month);
 
             if (month is null)
-                filter.AddRaw("REPORT_MONTH = (SELECT MAX(REPORT_MONTH) FROM pg_mv_req7_benchmark)");
+                filter.AddRaw($"REPORT_MONTH = {LatestNonEmptyBenchmarkMonthSubquery}");
 
             return QueryPagedAsync<MarketBenchmark>(
                 SelectColumns + $" {filter.WhereClause}",
@@ -175,7 +191,7 @@ namespace RMS.Persitence.Repositories.Oracle
                     new DateTime(f.EndDate.Value.Year, f.EndDate.Value.Month, 1));
 
             if (f.ReportMonth == default && f.StartDate is null && f.EndDate is null)
-                dateFilter.AddRaw("b.REPORT_MONTH = (SELECT MAX(REPORT_MONTH) FROM pg_mv_req7_benchmark)");
+                dateFilter.AddRaw($"b.REPORT_MONTH = {LatestNonEmptyBenchmarkMonthSubquery}");
 
             var dimFilter = new FilterBuilder()
                 .AddString("WM_BANK = :BankName", "BankName", f.BankName)
@@ -240,12 +256,15 @@ namespace RMS.Persitence.Repositories.Oracle
                         b.CARD_BRAND_NAME   AS FM_BRAND,
                         b.PRODUCT_TYPE      AS FM_PRODUCT,
                         b.BANK_CARD_COUNT   AS FM_CARDS,
-                        MAX(b.REPORT_MONTH) OVER () AS LATEST_MONTH,
+                        NVL(
+                            MAX(CASE WHEN b.BANK_CARD_COUNT > 0 THEN b.REPORT_MONTH END) OVER (),
+                            MAX(b.REPORT_MONTH) OVER ()
+                        ) AS LATEST_MONTH,
                         COALESCE(i.BANK_MONTH_AMOUNT, b.BANK_TRANS_AMOUNT)
-                            * NVL(b.BANK_CARD_COUNT / NULLIF(SUM(b.BANK_CARD_COUNT) OVER (PARTITION BY b.REPORT_MONTH, b.BANK_NAME), 0), 0) AS CELL_TRANS_AMOUNT,
+                            * NVL({CellWeightExpr}, 0) AS CELL_TRANS_AMOUNT,
                         ROUND(
                             COALESCE(i.BANK_MONTH_COUNT, b.BANK_TRANS_COUNT)
-                            * NVL(b.BANK_CARD_COUNT / NULLIF(SUM(b.BANK_CARD_COUNT) OVER (PARTITION BY b.REPORT_MONTH, b.BANK_NAME), 0), 0)
+                            * NVL({CellWeightExpr}, 0)
                         ) AS CELL_TRANS_COUNT
                     FROM pg_mv_req7_benchmark b
                     LEFT JOIN bank_issuing_monthly i
