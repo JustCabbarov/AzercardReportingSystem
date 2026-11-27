@@ -49,12 +49,15 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public AzMapRepository(IConfiguration configuration) : base(configuration) { }
 
-        private FilterBuilder BuildRawFilter(AzMapTransaction f)
+        private FilterBuilder BuildRawFilter(AzMapTransaction f, bool includeCityCategory = true)
         {
             var fb = new FilterBuilder()
-                .AddString("m.BANK_NAME             = :BankName", "BankName", f.BankName)
-                .AddString("m.SOURCE_CITY_CATEGORY  = :CityCategory", "CityCategory", f.SourceCityCategory)
-                .AddString("m.ACQUIRING_DEVICE_TYPE = :AcquiringDeviceType", "AcquiringDeviceType", f.AcquiringDeviceType)
+                .AddString("m.BANK_NAME             = :BankName", "BankName", f.BankName);
+
+            if (includeCityCategory)
+                fb.AddString("m.SOURCE_CITY_CATEGORY  = :CityCategory", "CityCategory", f.SourceCityCategory);
+
+            fb.AddString("m.ACQUIRING_DEVICE_TYPE = :AcquiringDeviceType", "AcquiringDeviceType", f.AcquiringDeviceType)
                 .AddString("m.TRANS_GROUP           = :TransGroup", "TransGroup", f.TransGroup)
                 .AddString("m.OPERATION_TYPE        = :OperationType", "OperationType", f.OperationType)
                 .AddString("m.TOKEN_STATUS          = :TokenStatus", "TokenStatus", f.TokenStatus)
@@ -79,56 +82,71 @@ namespace RMS.Persitence.Repositories.Oracle
 
         private (FilterBuilder Filter, List<string> PrefixCtes) BuildPagedFilter(AzMapTransaction f)
         {
-            var fb = BuildRawFilter(f);
+            var fb = BuildRawFilter(f, includeCityCategory: false);
             var ctes = new List<string>();
             var hasSrc = !string.IsNullOrWhiteSpace(f.SourceCity);
             var hasSrcClean = !string.IsNullOrWhiteSpace(f.SourceCityClean);
+            var hasCityCat = !string.IsNullOrWhiteSpace(f.SourceCityCategory);
             var hasTgt = !string.IsNullOrWhiteSpace(f.TargetCity);
+            var normSourceCity = !string.IsNullOrWhiteSpace(f.SourceCity) ? NormalizeCity(f.SourceCity) : null;
+            var normSourceCityClean = !string.IsNullOrWhiteSpace(f.SourceCityClean) ? NormalizeCity(f.SourceCityClean) : null;
+            var normTargetCity = !string.IsNullOrWhiteSpace(f.TargetCity) ? NormalizeCity(f.TargetCity) : null;
 
-            if (hasSrc || hasSrcClean)
+            if (hasSrc || hasSrcClean || hasCityCat)
             {
                 ctes.Add($"""
+                    {NormCitiesCte()},
                     src_city_raw AS (
                         SELECT DISTINCT COALESCE(SOURCE_CITY_CLEAN, SOURCE_CITY) AS raw_val
                         FROM pg_mv_req4_az_map
                     ),
                     src_city_map AS (
-                        SELECT NVL(raw_val, CHR(0)) AS match_key, {NormalizeCitySql("raw_val")} AS canon_val
-                        FROM src_city_raw
+                        SELECT
+                            NVL(sr.raw_val, CHR(0))       AS match_key,
+                            COALESCE(nc.norm_name, 'BAKI') AS canon_val
+                        FROM src_city_raw sr
+                        LEFT JOIN norm_cities nc
+                               ON nc.norm_name = {NormalizeCitySql("sr.raw_val")}
                         WHERE ROWNUM > 0
                     )
                     """);
 
-                fb.AddString("NVL(COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY), CHR(0)) IN (SELECT match_key FROM src_city_map WHERE canon_val = :SourceCity AND ROWNUM > 0)", "SourceCity", f.SourceCity);
-                fb.AddString("NVL(COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY), CHR(0)) IN (SELECT match_key FROM src_city_map WHERE canon_val = :SourceCityClean AND ROWNUM > 0)", "SourceCityClean", f.SourceCityClean);
+                fb.AddString("NVL(COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY), CHR(0)) IN (SELECT match_key FROM src_city_map WHERE canon_val = :SourceCity AND ROWNUM > 0)", "SourceCity", normSourceCity);
+                fb.AddString("NVL(COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY), CHR(0)) IN (SELECT match_key FROM src_city_map WHERE canon_val = :SourceCityClean AND ROWNUM > 0)", "SourceCityClean", normSourceCityClean);
+                fb.AddString("NVL(COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY), CHR(0)) IN (SELECT match_key FROM src_city_map WHERE (CASE WHEN canon_val = 'BAKI' THEN 'BAKI' ELSE 'REGION' END) = UPPER(:CityCategory) AND ROWNUM > 0)", "CityCategory", f.SourceCityCategory);
             }
 
             if (hasTgt)
             {
+                var normCitiesPrefix = (hasSrc || hasSrcClean || hasCityCat) ? string.Empty : $"{NormCitiesCte()},\n                    ";
                 ctes.Add($"""
-                    tgt_city_raw AS (
+                    {normCitiesPrefix}tgt_city_raw AS (
                         SELECT DISTINCT TARGET_CITY AS raw_val
                         FROM pg_mv_req4_az_map
                     ),
                     tgt_city_map AS (
-                        SELECT NVL(raw_val, CHR(0)) AS match_key, {NormalizeCitySql("raw_val")} AS canon_val
-                        FROM tgt_city_raw
+                        SELECT
+                            NVL(tr.raw_val, CHR(0))       AS match_key,
+                            COALESCE(nc.norm_name, 'BAKI') AS canon_val
+                        FROM tgt_city_raw tr
+                        LEFT JOIN norm_cities nc
+                               ON nc.norm_name = {NormalizeCitySql("tr.raw_val")}
                         WHERE ROWNUM > 0
                     )
                     """);
 
-                fb.AddString("NVL(m.TARGET_CITY, CHR(0)) IN (SELECT match_key FROM tgt_city_map WHERE canon_val = :TargetCity AND ROWNUM > 0)", "TargetCity", f.TargetCity);
+                fb.AddString("NVL(m.TARGET_CITY, CHR(0)) IN (SELECT match_key FROM tgt_city_map WHERE canon_val = :TargetCity AND ROWNUM > 0)", "TargetCity", normTargetCity);
             }
 
             return (fb, ctes);
         }
 
-        private static string NormalizeCitySql(string expr)
+        public static string NormalizeCitySql(string expr)
         {
             var u = $"TRANSLATE(REPLACE(UPPER(TRIM({expr})), CHR(775), ''), 'ƏĞİÖŞÜÇəğıöşüç', 'EGIOSUCEGIOSUC')";
             return $"""
                 CASE
-                    WHEN {u} IS NULL OR TRIM({u}) = '' THEN 'DIGER'
+                    WHEN {u} IS NULL OR TRIM({u}) = '' OR {u} IN ('NAMELUM', 'DIGER', 'OTHER', 'UNKNOWN') THEN 'BAKI'
                     -- Naxcivan rayonlari (NAXCIVAN-dan evvel yoxlanilir)
                     WHEN {u} LIKE '%ORDUBAD%' THEN 'ORDUBAD'
                     WHEN {u} LIKE '%CULFA%' OR {u} LIKE '%JULFA%' THEN 'CULFA'
@@ -146,8 +164,9 @@ namespace RMS.Persitence.Repositories.Oracle
                     WHEN {u} LIKE '%SABRAN%' OR {u} LIKE '%SHABRAN%' OR {u} LIKE '%DEVECI%' OR {u} LIKE '%DEVECHI%' THEN 'SABRAN'
                     WHEN {u} LIKE '%SIYEZEN%' OR {u} LIKE '%SIYAZAN%' THEN 'SIYEZEN'
                     WHEN {u} LIKE '%XIZI%' OR {u} LIKE '%KHIZI%' THEN 'XIZI'
-                    -- Sumqayit & Abseron
+                    -- Sumqayit & Abseron (QOBUSTAN ABSERON '%QOBU%' yoxlamasindan evvel olmalidir)
                     WHEN {u} LIKE '%SUMQAYIT%' OR {u} LIKE '%SUMGAYIT%' OR {u} LIKE '%SUMGAIT%' OR {u} LIKE '%SUMQAYT%' OR {u} LIKE '%CORAT%' OR REGEXP_LIKE({u}, '(^|[^A-Z0-9])AZ\s*50[0-9][0-9]([^0-9]|$)') THEN 'SUMQAYIT'
+                    WHEN {u} LIKE '%QOBUSTAN%' OR {u} LIKE '%GOBUSTAN%' OR {u} LIKE '%MEREZE%' THEN 'QOBUSTAN'
                     WHEN {u} LIKE '%ABSERON%' OR {u} LIKE '%ABSHERON%' OR {u} LIKE '%XIRDALAN%' OR {u} LIKE '%KHIRDALAN%' OR {u} LIKE '%MASAZIR%' OR {u} LIKE '%HOKMELI%' OR {u} LIKE '%QOBU%' THEN 'ABSERON'
                     -- Gence & Qerb bolgesi (GENCE NIZAMI-den evvel yoxlanilir)
                     WHEN {u} LIKE '%GENCE%' OR {u} LIKE '%GANJA%' OR {u} LIKE '%GANCA%' OR {u} LIKE '%KEPEZ%' OR {u} LIKE '%KAPAZ%' OR REGEXP_LIKE({u}, '(^|[^A-Z0-9])AZ\s*20[0-9][0-9]([^0-9]|$)') THEN 'GENCE'
@@ -195,7 +214,6 @@ namespace RMS.Persitence.Repositories.Oracle
                     -- Dagliq Sirvan
                     WHEN {u} LIKE '%ISMAYILLI%' OR {u} LIKE '%ISMAYILI%' OR {u} LIKE '%ISMAILI%' THEN 'ISMAYILLI'
                     WHEN {u} LIKE '%SAMAXI%' OR {u} LIKE '%SHAMAKHI%' OR {u} LIKE '%SHAMAKHA%' OR {u} LIKE '%SAMAKHI%' OR {u} LIKE '%GOYLER%' THEN 'SAMAXI'
-                    WHEN {u} LIKE '%QOBUSTAN%' OR {u} LIKE '%GOBUSTAN%' OR {u} LIKE '%MEREZE%' THEN 'QOBUSTAN'
                     WHEN {u} LIKE '%AGSU%' OR {u} LIKE '%AGHSU%' THEN 'AGSU'
                     -- Merkezi Aran & Mil-Mugan & Sirvan
                     WHEN {u} LIKE '%MINGECEVIR%' OR {u} LIKE '%MINGACHEVIR%' OR {u} LIKE '%MINGACEVIR%' OR {u} LIKE '%MINGECHEVIR%' THEN 'MINGECEVIR'
@@ -235,22 +253,41 @@ namespace RMS.Persitence.Repositories.Oracle
                     WHEN {u} LIKE '%ZENGILAN%' OR {u} LIKE '%ZANGILAN%' THEN 'ZENGILAN'
                     WHEN {u} LIKE '%CEBRAYIL%' OR {u} LIKE '%JABRAYIL%' THEN 'CEBRAYIL'
                     WHEN {u} LIKE '%FUZULI%' OR {u} LIKE '%FIZULI%' OR {u} LIKE '%FUZUL %' OR {u} LIKE '%HORADIZ%' THEN 'FUZULI'
-                    ELSE 'DIGER'
+                    ELSE 'BAKI'
                 END
                 """;
         }
 
-        private static string NormCitiesCte()
+        public static string NormCitiesCte()
         {
             var normalizedCity = NormalizeCitySql("city_name");
             return $"""
                 norm_cities AS (
                     SELECT
-                        {normalizedCity} AS norm_name,
-                        MAX(latitude)    AS latitude,
-                        MAX(longitude)   AS longitude
-                    FROM cities
-                    GROUP BY {normalizedCity}
+                        norm_name,
+                        latitude,
+                        longitude
+                    FROM (
+                        SELECT
+                            {normalizedCity} AS norm_name,
+                            latitude,
+                            longitude,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY {normalizedCity}
+                                ORDER BY CASE WHEN UPPER(TRIM(city_name)) = {normalizedCity} THEN 0 ELSE 1 END,
+                                         city_name
+                            ) AS rn
+                        FROM cities
+                        WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+                    )
+                    WHERE rn = 1
+                ),
+                baki_coord AS (
+                    SELECT
+                        COALESCE(MAX(latitude), 40.4092640)  AS latitude,
+                        COALESCE(MAX(longitude), 49.8670920) AS longitude
+                    FROM norm_cities
+                    WHERE norm_name = 'BAKI'
                 )
                 """;
         }
@@ -262,21 +299,29 @@ namespace RMS.Persitence.Repositories.Oracle
         {
             if (pageReq is null)
             {
-                var rawFilter = BuildRawFilter(f);
-                var postFilter = new FilterBuilder()
-                    .AddString("CANON_CITY = :SourceCity", "SourceCity", f.SourceCity)
-                    .AddString("CANON_CITY = :SourceCityClean", "SourceCityClean", f.SourceCityClean);
+                var rawFilter = BuildRawFilter(f, includeCityCategory: false);
+                var normSourceCity = !string.IsNullOrWhiteSpace(f.SourceCity) ? NormalizeCity(f.SourceCity) : null;
+                var normSourceCityClean = !string.IsNullOrWhiteSpace(f.SourceCityClean) ? NormalizeCity(f.SourceCityClean) : null;
+                var normTargetCity = !string.IsNullOrWhiteSpace(f.TargetCity) ? NormalizeCity(f.TargetCity) : null;
 
-                var hasTargetCity = !string.IsNullOrWhiteSpace(f.TargetCity);
+                var postFilter = new FilterBuilder()
+                    .AddString("CANON_CITY = :SourceCity", "SourceCity", normSourceCity)
+                    .AddString("CANON_CITY = :SourceCityClean", "SourceCityClean", normSourceCityClean)
+                    .AddString("SOURCE_CITY_CATEGORY = UPPER(:CityCategory)", "CityCategory", f.SourceCityCategory);
+
+                var hasTargetCity = !string.IsNullOrWhiteSpace(normTargetCity);
                 if (hasTargetCity)
-                    postFilter.AddString("CANON_TARGET_CITY = :TargetCity", "TargetCity", f.TargetCity);
+                    postFilter.AddString("CANON_TARGET_CITY = :TargetCity", "TargetCity", normTargetCity);
 
                 var allParams = new DynamicParameters(rawFilter.Parameters);
                 allParams.AddDynamicParams(postFilter.Parameters);
 
                 var targetCitySelect = hasTargetCity ? "m.TARGET_CITY AS RAW_TARGET_CITY," : string.Empty;
                 var targetCityGroupBy = hasTargetCity ? ",\n                            m.TARGET_CITY" : string.Empty;
-                var targetCityNorm = hasTargetCity ? $"{NormalizeCitySql("RAW_TARGET_CITY")} AS CANON_TARGET_CITY," : string.Empty;
+                var targetCityNorm = hasTargetCity ? "COALESCE(tc.norm_name, 'BAKI') AS CANON_TARGET_CITY," : string.Empty;
+                var targetCityJoin = hasTargetCity
+                    ? $"\n                        LEFT JOIN norm_cities tc\n                               ON tc.norm_name = {NormalizeCitySql("rm.RAW_TARGET_CITY")}"
+                    : string.Empty;
 
                 var postWhere = string.IsNullOrEmpty(postFilter.WhereClause)
                     ? "WHERE ROWNUM > 0"
@@ -290,7 +335,6 @@ namespace RMS.Persitence.Repositories.Oracle
                             MAX(m.REPORT_MONTH)                          AS REPORT_MONTH,
                             m.BANK_NAME                                  AS BANK_NAME,
                             COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY) AS RAW_CITY,
-                            m.SOURCE_CITY_CATEGORY                       AS SOURCE_CITY_CATEGORY,
                             {targetCitySelect}
                             SUM(m.TOTAL_AMOUNT)                          AS TOTAL_AMOUNT,
                             SUM(m.TOTAL_COUNT)                           AS TOTAL_COUNT
@@ -298,19 +342,24 @@ namespace RMS.Persitence.Repositories.Oracle
                         {rawFilter.WhereClause}
                         GROUP BY
                             m.BANK_NAME,
-                            COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY),
-                            m.SOURCE_CITY_CATEGORY{targetCityGroupBy}
+                            COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY){targetCityGroupBy}
                     ),
+                    {NormCitiesCte()},
                     norm_m AS (
                         SELECT
-                            REPORT_MONTH,
-                            BANK_NAME,
-                            {NormalizeCitySql("RAW_CITY")} AS CANON_CITY,
+                            rm.REPORT_MONTH,
+                            rm.BANK_NAME,
+                            COALESCE(c.norm_name, 'BAKI') AS CANON_CITY,
                             {targetCityNorm}
-                            SOURCE_CITY_CATEGORY,
-                            TOTAL_AMOUNT,
-                            TOTAL_COUNT
-                        FROM raw_m
+                            CASE WHEN COALESCE(c.norm_name, 'BAKI') = 'BAKI' THEN 'BAKI' ELSE 'REGION' END AS SOURCE_CITY_CATEGORY,
+                            COALESCE(c.latitude, bc.latitude, 40.4092640)   AS LATITUDE,
+                            COALESCE(c.longitude, bc.longitude, 49.8670920) AS LONGITUDE,
+                            rm.TOTAL_AMOUNT,
+                            rm.TOTAL_COUNT
+                        FROM raw_m rm
+                        CROSS JOIN baki_coord bc
+                        LEFT JOIN norm_cities c
+                               ON c.norm_name = {NormalizeCitySql("rm.RAW_CITY")}{targetCityJoin}
                         WHERE ROWNUM > 0
                     ),
                     agg_m AS (
@@ -320,6 +369,8 @@ namespace RMS.Persitence.Repositories.Oracle
                             CANON_CITY             AS SOURCE_CITY,
                             CANON_CITY             AS SOURCE_CITY_CLEAN,
                             SOURCE_CITY_CATEGORY,
+                            MAX(LATITUDE)          AS LATITUDE,
+                            MAX(LONGITUDE)         AS LONGITUDE,
                             SUM(TOTAL_AMOUNT)      AS TOTAL_AMOUNT,
                             SUM(TOTAL_COUNT)       AS TOTAL_COUNT
                         FROM norm_m
@@ -328,8 +379,7 @@ namespace RMS.Persitence.Repositories.Oracle
                             BANK_NAME,
                             CANON_CITY,
                             SOURCE_CITY_CATEGORY
-                    ),
-                    {NormCitiesCte()}
+                    )
                     SELECT
                         am.REPORT_MONTH         AS ReportMonth,
                         am.BANK_NAME            AS BankName,
@@ -338,12 +388,9 @@ namespace RMS.Persitence.Repositories.Oracle
                         am.SOURCE_CITY_CATEGORY AS SourceCityCategory,
                         am.TOTAL_AMOUNT         AS TotalAmount,
                         am.TOTAL_COUNT          AS TotalCount,
-                        c.latitude              AS Latitude,
-                        c.longitude             AS Longitude
+                        am.LATITUDE             AS Latitude,
+                        am.LONGITUDE            AS Longitude
                     FROM agg_m am
-                    LEFT JOIN norm_cities c
-                           ON am.SOURCE_CITY_CLEAN IS NOT NULL
-                          AND c.norm_name = am.SOURCE_CITY_CLEAN
                     ORDER BY am.TOTAL_AMOUNT DESC
                     """;
 
@@ -365,9 +412,9 @@ namespace RMS.Persitence.Repositories.Oracle
             }
 
             var (filter, prefixCtes) = BuildPagedFilter(f);
-            var ctePrefix = prefixCtes.Count > 0 ? string.Join(",\n", prefixCtes) + ",\n" : string.Empty;
+            var ctePrefix = prefixCtes.Count > 0 ? string.Join(",\n", prefixCtes) + ",\n" : $"{NormCitiesCte()},\n";
             var countPrefix = prefixCtes.Count > 0 ? "WITH " + string.Join(",\n", prefixCtes) + "\n" : string.Empty;
-            var cityKeyFromMv = NormalizeCitySql("pm.SOURCE_CITY_CLEAN");
+            var cityKeyFromMv = NormalizeCitySql("COALESCE(pm.SOURCE_CITY_CLEAN, pm.SOURCE_CITY)");
             var pagedSql = $"""
                 WITH {ctePrefix}paged_m AS (
                     SELECT
@@ -382,22 +429,21 @@ namespace RMS.Persitence.Repositories.Oracle
                     {filter.WhereClause}
                     ORDER BY m.REPORT_MONTH DESC, m.TOTAL_AMOUNT DESC
                     OFFSET :Offset ROWS FETCH NEXT :PageSize ROWS ONLY
-                ),
-                {NormCitiesCte()}
+                )
                 SELECT
                     pm.REPORT_MONTH         AS ReportMonth,
                     pm.BANK_NAME            AS BankName,
-                    pm.SOURCE_CITY          AS SourceCity,
-                    pm.SOURCE_CITY_CLEAN    AS SourceCityClean,
-                    pm.SOURCE_CITY_CATEGORY AS SourceCityCategory,
+                    COALESCE(c.norm_name, 'BAKI') AS SourceCity,
+                    COALESCE(c.norm_name, 'BAKI') AS SourceCityClean,
+                    CASE WHEN COALESCE(c.norm_name, 'BAKI') = 'BAKI' THEN 'BAKI' ELSE 'REGION' END AS SourceCityCategory,
                     pm.TOTAL_AMOUNT         AS TotalAmount,
                     pm.TOTAL_COUNT          AS TotalCount,
-                    c.latitude              AS Latitude,
-                    c.longitude             AS Longitude
+                    COALESCE(c.latitude, bc.latitude, 40.4092640)   AS Latitude,
+                    COALESCE(c.longitude, bc.longitude, 49.8670920) AS Longitude
                 FROM paged_m pm
+                CROSS JOIN baki_coord bc
                 LEFT JOIN norm_cities c
-                       ON pm.SOURCE_CITY_CLEAN IS NOT NULL
-                      AND c.norm_name = {cityKeyFromMv}
+                       ON c.norm_name = {cityKeyFromMv}
                 ORDER BY pm.REPORT_MONTH DESC, pm.TOTAL_AMOUNT DESC
                 """;
 
@@ -448,7 +494,7 @@ namespace RMS.Persitence.Repositories.Oracle
             var hasSourceCity = !string.IsNullOrWhiteSpace(sourceCity);
             var allParams = new DynamicParameters(rawFilter.Parameters);
             if (hasSourceCity)
-                allParams.Add("SourceCity", sourceCity!.Trim());
+                allParams.Add("SourceCity", NormalizeCity(sourceCity));
 
             var cityAggWhere = hasSourceCity
                 ? "WHERE CANON_CITY = :SourceCity AND ROWNUM > 0"
@@ -466,35 +512,38 @@ namespace RMS.Persitence.Repositories.Oracle
                     {rawFilter.WhereClause}
                     GROUP BY COALESCE(m.SOURCE_CITY_CLEAN, m.SOURCE_CITY)
                 ),
+                {NormCitiesCte()},
                 norm_m AS (
                     SELECT
-                        {NormalizeCitySql("RAW_CITY")} AS CANON_CITY,
-                        TOTAL_AMOUNT,
-                        TOTAL_COUNT
-                    FROM raw_m
+                        COALESCE(c.norm_name, 'BAKI')                   AS CANON_CITY,
+                        COALESCE(c.latitude, bc.latitude, 40.4092640)   AS LATITUDE,
+                        COALESCE(c.longitude, bc.longitude, 49.8670920) AS LONGITUDE,
+                        rm.TOTAL_AMOUNT,
+                        rm.TOTAL_COUNT
+                    FROM raw_m rm
+                    CROSS JOIN baki_coord bc
+                    LEFT JOIN norm_cities c
+                           ON c.norm_name = {NormalizeCitySql("rm.RAW_CITY")}
                     WHERE ROWNUM > 0
                 ),
                 city_agg AS (
                     SELECT
                         CANON_CITY        AS SOURCE_CITY_CLEAN,
+                        MAX(LATITUDE)     AS LATITUDE,
+                        MAX(LONGITUDE)    AS LONGITUDE,
                         SUM(TOTAL_AMOUNT) AS TOTAL_AMOUNT,
                         SUM(TOTAL_COUNT)  AS TOTAL_COUNT
                     FROM norm_m
                     {cityAggWhere}
                     GROUP BY CANON_CITY
-                ),
-                {NormCitiesCte()}
+                )
                 SELECT
                     ca.SOURCE_CITY_CLEAN AS SourceCityClean,
                     ca.TOTAL_AMOUNT      AS TotalAmount,
                     ca.TOTAL_COUNT       AS TotalCount,
-                    c.latitude           AS Latitude,
-                    c.longitude          AS Longitude
+                    ca.LATITUDE          AS Latitude,
+                    ca.LONGITUDE         AS Longitude
                 FROM city_agg ca
-                LEFT JOIN norm_cities c
-                       ON ca.SOURCE_CITY_CLEAN IS NOT NULL
-                      AND c.norm_name = ca.SOURCE_CITY_CLEAN
-                WHERE c.latitude IS NOT NULL AND c.longitude IS NOT NULL
                 """;
 
             using var conn = CreateOracleConnection();
@@ -532,7 +581,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
                 var list = rawCities
                     .Select(NormalizeCity)
-                    .Where(x => x != "DIGER" && !string.IsNullOrWhiteSpace(x))
+                    .Where(IsKnownCityValue)
                     .Distinct(StringComparer.Ordinal)
                     .OrderBy(x => x, StringComparer.Ordinal)
                     .ToList();
@@ -712,7 +761,7 @@ namespace RMS.Persitence.Repositories.Oracle
                             {
                                 var normCities = rawList
                                     .Select(NormalizeCity)
-                                    .Where(x => x != "DIGER" && !string.IsNullOrWhiteSpace(x))
+                                    .Where(IsKnownCityValue)
                                     .Distinct(StringComparer.Ordinal)
                                     .OrderBy(x => x, StringComparer.Ordinal)
                                     .ToList();
@@ -833,7 +882,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 var rawTargetCities = grouped.TryGetValue("TARGET_CITY", out var tc) ? tc : new List<string>();
                 var normCities = rawTargetCities
                     .Select(NormalizeCity)
-                    .Where(x => x != "DIGER" && !string.IsNullOrWhiteSpace(x))
+                    .Where(IsKnownCityValue)
                     .Distinct(StringComparer.Ordinal)
                     .OrderBy(x => x, StringComparer.Ordinal)
                     .ToList();
@@ -852,9 +901,18 @@ namespace RMS.Persitence.Repositories.Oracle
             }
         }
 
-        private static string NormalizeCity(string? raw)
+        private static bool IsKnownCityValue(string? value)
+            => !string.IsNullOrWhiteSpace(value)
+               && !value.Equals("DIGER", StringComparison.OrdinalIgnoreCase)
+               && !value.Equals("DİGƏR", StringComparison.OrdinalIgnoreCase)
+               && !value.Equals("NAMELUM", StringComparison.OrdinalIgnoreCase)
+               && !value.Equals("NAMƏLUM", StringComparison.OrdinalIgnoreCase)
+               && !value.Equals("OTHER", StringComparison.OrdinalIgnoreCase)
+               && !value.Equals("UNKNOWN", StringComparison.OrdinalIgnoreCase);
+
+        public static string NormalizeCity(string? raw)
         {
-            if (string.IsNullOrWhiteSpace(raw)) return "DIGER";
+            if (string.IsNullOrWhiteSpace(raw)) return "BAKI";
 
             var trimmed = raw.Trim().Replace("\u0307", "");
             var chars = new char[trimmed.Length];
@@ -873,7 +931,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 };
             }
             var u = new string(chars).Trim();
-            if (string.IsNullOrEmpty(u)) return "DIGER";
+            if (string.IsNullOrEmpty(u) || u is "NAMELUM" or "DIGER" or "OTHER" or "UNKNOWN") return "BAKI";
 
             if (u.Contains("ORDUBAD")) return "ORDUBAD";
             if (u.Contains("CULFA") || u.Contains("JULFA")) return "CULFA";
@@ -894,6 +952,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
             if (u.Contains("SUMQAYIT") || u.Contains("SUMGAYIT") || u.Contains("SUMGAIT") || u.Contains("SUMQAYT") || u.Contains("CORAT") ||
                 Regex.IsMatch(u, @"(^|[^A-Z0-9])AZ\s*50[0-9][0-9]([^0-9]|$)")) return "SUMQAYIT";
+            if (u.Contains("QOBUSTAN") || u.Contains("GOBUSTAN") || u.Contains("MEREZE")) return "QOBUSTAN";
             if (u.Contains("ABSERON") || u.Contains("ABSHERON") || u.Contains("XIRDALAN") || u.Contains("KHIRDALAN") || u.Contains("MASAZIR") || u.Contains("HOKMELI") || u.Contains("QOBU")) return "ABSERON";
 
             if (u.Contains("GENCE") || u.Contains("GANJA") || u.Contains("GANCA") || u.Contains("KEPEZ") || u.Contains("KAPAZ") ||
@@ -942,7 +1001,6 @@ namespace RMS.Persitence.Repositories.Oracle
 
             if (u.Contains("ISMAYILLI") || u.Contains("ISMAYILI") || u.Contains("ISMAILI")) return "ISMAYILLI";
             if (u.Contains("SAMAXI") || u.Contains("SHAMAKHI") || u.Contains("SHAMAKHA") || u.Contains("SAMAKHI") || u.Contains("GOYLER")) return "SAMAXI";
-            if (u.Contains("QOBUSTAN") || u.Contains("GOBUSTAN") || u.Contains("MEREZE")) return "QOBUSTAN";
             if (u.Contains("AGSU") || u.Contains("AGHSU")) return "AGSU";
 
             if (u.Contains("MINGECEVIR") || u.Contains("MINGACHEVIR") || u.Contains("MINGACEVIR") || u.Contains("MINGECHEVIR")) return "MINGECEVIR";
@@ -983,7 +1041,7 @@ namespace RMS.Persitence.Repositories.Oracle
             if (u.Contains("CEBRAYIL") || u.Contains("JABRAYIL")) return "CEBRAYIL";
             if (u.Contains("FUZULI") || u.Contains("FIZULI") || u.Contains("FUZUL ") || u.Contains("HORADIZ")) return "FUZULI";
 
-            return "DIGER";
+            return "BAKI";
         }
 
         public async Task<IEnumerable<string>> GetDistinctColumnValuesAsync(
@@ -1025,7 +1083,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 var list = normalizeCity
                     ? rawValues
                         .Select(NormalizeCity)
-                        .Where(x => x != "DIGER" && !string.IsNullOrWhiteSpace(x))
+                        .Where(IsKnownCityValue)
                         .Distinct(StringComparer.Ordinal)
                         .OrderBy(x => x, StringComparer.Ordinal)
                         .ToList()
