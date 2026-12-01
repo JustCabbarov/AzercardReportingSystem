@@ -79,14 +79,22 @@ namespace RMS.Presentation.Controllers.Oracle
             [FromQuery] DateTime dateFrom,
             [FromQuery] DateTime dateTo,
             [FromQuery] string? dimension,
-            [FromQuery] List<string>? dimensionValues)
+            [FromQuery] List<string>? dimensionValues,
+            [FromQuery] List<string>? bankNames,
+            [FromQuery] List<string>? regionNames,
+            [FromQuery] List<string>? mccNames,
+            [FromQuery] List<string>? retailCategories)
         {
             var result = await _service.GetTrendAsync(new DeviceTrendRequest
             {
                 DateFrom = dateFrom,
                 DateTo = dateTo,
                 Dimension = dimension,
-                DimensionValues = dimensionValues
+                DimensionValues = dimensionValues,
+                BankNames = bankNames,
+                RegionNames = regionNames,
+                MccNames = mccNames,
+                RetailCategories = retailCategories
             });
             return Ok(result);
         }

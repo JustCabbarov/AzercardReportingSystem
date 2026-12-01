@@ -226,12 +226,22 @@ namespace RMS.Persitence.Repositories.Oracle
             if (string.IsNullOrWhiteSpace(dimension))
             {
                 sql = $"""
+            WITH filtered AS (
+                SELECT *
+                FROM mv_devices_base
+                {filter.WhereClause}
+            ),
+            latest_snap AS (
+                SELECT *
+                FROM filtered
+                WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+            )
             SELECT
                 'All'              AS dimension_value,
                 SUM(total_devices) AS total_devices,
-                100.00             AS share_pct
-            FROM mv_devices_base
-            {filter.WhereClause}
+                100.00             AS share_pct,
+                MAX(report_month)  AS snapshot_month
+            FROM latest_snap
             """;
             }
             else
@@ -242,12 +252,22 @@ namespace RMS.Persitence.Repositories.Oracle
                     throw new ArgumentException($"Namelum dimension: {dimension}");
 
                 sql = $"""
-                WITH grouped_data AS (
-                    SELECT
-                        {dim}              AS dimension_value,
-                        SUM(total_devices) AS total_devices
+                WITH filtered AS (
+                    SELECT *
                     FROM mv_devices_base
                     {filter.WhereClause}
+                ),
+                latest_snap AS (
+                    SELECT *
+                    FROM filtered
+                    WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+                ),
+                grouped_data AS (
+                    SELECT
+                        {dim}              AS dimension_value,
+                        SUM(total_devices) AS total_devices,
+                        MAX(report_month)  AS snapshot_month
+                    FROM latest_snap
                     GROUP BY {dim}
                 )
                 SELECT
@@ -256,7 +276,8 @@ namespace RMS.Persitence.Repositories.Oracle
                     ROUND(
                         total_devices * 100.0 / NULLIF(SUM(total_devices) OVER (), 0),
                         2
-                    ) AS share_pct
+                    ) AS share_pct,
+                    snapshot_month
                 FROM grouped_data
                 ORDER BY total_devices DESC
                 """;
@@ -302,7 +323,7 @@ namespace RMS.Persitence.Repositories.Oracle
             if (!allowedColumns.Contains(dim))
                 throw new ArgumentException($"Namelum dimension: {r.Dimension}");
 
-            var filter = new FilterBuilder()
+            var filter = BuildCommonFilter(r.BankNames, r.RegionNames, r.MccNames, r.RetailCategories)
                 .AddPeriodRange("report_month", "DateFrom", "DateTo", r.DateFrom, r.DateTo,
                     d => new DateTime(d.Year, d.Month, 1))
                 .AddList(dim, "DimensionValues", r.DimensionValues);
@@ -382,7 +403,17 @@ namespace RMS.Persitence.Repositories.Oracle
                     d => new DateTime(d.Year, d.Month, 1));
 
             var sql = $"""
-                WITH grouped AS (
+                WITH filtered AS (
+                    SELECT *
+                    FROM mv_devices_base b
+                    {filter.WhereClause}
+                ),
+                latest_snap AS (
+                    SELECT *
+                    FROM filtered
+                    WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+                ),
+                grouped AS (
                     SELECT
                         b.{x} AS x_value,
                         b.{y} AS y_value,
@@ -393,7 +424,7 @@ namespace RMS.Persitence.Repositories.Oracle
                             NULLIF(SUM(t.prev_month_devices), 0),
                             2
                         )                    AS mom_pct_change
-                    FROM mv_devices_base b
+                    FROM latest_snap b
                     LEFT JOIN mv_devices_trend t
                         ON  b.report_month                          = t.report_month
                         AND DECODE(b.bank_name,         t.bank_name,         1, 0) = 1
@@ -403,7 +434,6 @@ namespace RMS.Persitence.Repositories.Oracle
                         AND DECODE(b.retail_category,   t.retail_category,   1, 0) = 1
                         AND DECODE(b.transaction_class, t.transaction_class, 1, 0) = 1
                         AND DECODE(b.ctls_status,       t.ctls_status,       1, 0) = 1
-                    {filter.WhereClause}
                     GROUP BY b.{x}, b.{y}
                 ),
                 totals AS (
@@ -449,11 +479,20 @@ namespace RMS.Persitence.Repositories.Oracle
                     d => new DateTime(d.Year, d.Month, 1));
 
             var sql = $"""
+                WITH filtered AS (
+                    SELECT *
+                    FROM mv_devices_base
+                    {filter.WhereClause}
+                ),
+                latest_snap AS (
+                    SELECT *
+                    FROM filtered
+                    WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+                )
                 SELECT
                     retail_category,
                     SUM(total_devices) AS total_devices
-                FROM mv_devices_base
-                {filter.WhereClause}
+                FROM latest_snap
                 GROUP BY retail_category
                 ORDER BY total_devices DESC
                 """;

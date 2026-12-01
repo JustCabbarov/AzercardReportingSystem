@@ -288,12 +288,22 @@ namespace RMS.Persistence.Repositories.Cards
             if (string.IsNullOrWhiteSpace(dimension))
             {
                 sql = $"""
+                    WITH filtered AS (
+                        SELECT *
+                        FROM mv_card_portfolio m
+                        {filter.WhereClause}
+                    ),
+                    latest_snap AS (
+                        SELECT *
+                        FROM filtered
+                        WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+                    )
                     SELECT
-                        'All'            AS payment_scheme,
-                        SUM(total_cards) AS total_cards,
-                        100.00           AS share_percent
-                    FROM mv_card_portfolio m
-                    {filter.WhereClause}
+                        'All'             AS payment_scheme,
+                        SUM(total_cards)  AS total_cards,
+                        100.00            AS share_percent,
+                        MAX(report_month) AS snapshot_month
+                    FROM latest_snap
                     """;
             }
             else
@@ -304,12 +314,22 @@ namespace RMS.Persistence.Repositories.Cards
                     throw new ArgumentException($"Namelum dimension: {dimension}");
 
                 sql = $"""
-                    WITH grouped_data AS (
-                        SELECT
-                            {dim}            AS payment_scheme,
-                            SUM(total_cards) AS total_cards
+                    WITH filtered AS (
+                        SELECT *
                         FROM mv_card_portfolio m
                         {filter.WhereClause}
+                    ),
+                    latest_snap AS (
+                        SELECT *
+                        FROM filtered
+                        WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+                    ),
+                    grouped_data AS (
+                        SELECT
+                            {dim}             AS payment_scheme,
+                            SUM(total_cards)  AS total_cards,
+                            MAX(report_month) AS snapshot_month
+                        FROM latest_snap
                         GROUP BY {dim}
                     )
                     SELECT
@@ -318,7 +338,8 @@ namespace RMS.Persistence.Repositories.Cards
                         ROUND(
                             total_cards * 100.0 / NULLIF(SUM(total_cards) OVER (), 0),
                             2
-                        ) AS share_percent
+                        ) AS share_percent,
+                        snapshot_month
                     FROM grouped_data
                     ORDER BY total_cards DESC
                     """;
@@ -337,13 +358,22 @@ namespace RMS.Persistence.Repositories.Cards
             var filter = BuildCommonFilter(r, "m");
 
             var sql = $"""
-                WITH cur AS (
+                WITH filtered AS (
+                    SELECT *
+                    FROM mv_card_portfolio m
+                    {filter.WhereClause}
+                ),
+                latest_snap AS (
+                    SELECT *
+                    FROM filtered
+                    WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+                ),
+                cur AS (
                     SELECT {dim} AS label,
                            product_type,
                            SUM(total_cards)      AS cnt,
                            SUM(prev_total_cards) AS prev_cnt
-                    FROM mv_card_portfolio m
-                    {filter.WhereClause}
+                    FROM latest_snap
                     GROUP BY {dim}, product_type
                 )
                 SELECT
@@ -401,10 +431,19 @@ namespace RMS.Persistence.Repositories.Cards
             var filter = BuildCommonFilter(r, "m");
 
             var sql = $"""
-                WITH totals AS (
-                    SELECT {dim} AS label, SUM(total_cards) AS cnt
+                WITH filtered AS (
+                    SELECT *
                     FROM mv_card_portfolio m
                     {filter.WhereClause}
+                ),
+                latest_snap AS (
+                    SELECT *
+                    FROM filtered
+                    WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+                ),
+                totals AS (
+                    SELECT {dim} AS label, SUM(total_cards) AS cnt
+                    FROM latest_snap
                     GROUP BY {dim}
                 ),
                 grand AS (SELECT SUM(cnt) AS g FROM totals)
@@ -445,18 +484,37 @@ namespace RMS.Persistence.Repositories.Cards
             if (r.DimValues != null && r.DimValues.Count > 0)
                 filter.AddList($"m.{dim}", "DimValues", r.DimValues);
 
-            var truncExpr = string.Equals(r.Granularity?.Trim(), "year", StringComparison.OrdinalIgnoreCase)
-                ? "TRUNC(report_month, 'YYYY')"
-                : "report_month";
+            var isYear = string.Equals(r.Granularity?.Trim(), "year", StringComparison.OrdinalIgnoreCase);
 
-            var sql = $"""
+            var sql = isYear
+                ? $"""
+                WITH ranked AS (
+                    SELECT
+                        {dim}                        AS series_label,
+                        TRUNC(report_month, 'YYYY')  AS period,
+                        report_month,
+                        total_cards,
+                        MAX(report_month) OVER (PARTITION BY TRUNC(report_month, 'YYYY')) AS max_m_in_year
+                    FROM mv_card_portfolio m
+                    {filter.WhereClause}
+                )
+                SELECT
+                    series_label,
+                    period,
+                    SUM(total_cards) AS cnt
+                FROM ranked
+                WHERE report_month = max_m_in_year
+                GROUP BY series_label, period
+                ORDER BY series_label, period
+                """
+                : $"""
                 SELECT
                     {dim}            AS series_label,
-                    {truncExpr}      AS period,
+                    report_month     AS period,
                     SUM(total_cards) AS cnt
                 FROM mv_card_portfolio m
                 {filter.WhereClause}
-                GROUP BY {dim}, {truncExpr}
+                GROUP BY {dim}, report_month
                 ORDER BY {dim}, period
                 """;
 
@@ -499,6 +557,16 @@ namespace RMS.Persistence.Repositories.Cards
             var filter = BuildCommonFilter(r, "m");
 
             var sql = $"""
+                WITH filtered AS (
+                    SELECT *
+                    FROM mv_card_portfolio m
+                    {filter.WhereClause}
+                ),
+                latest_snap AS (
+                    SELECT *
+                    FROM filtered
+                    WHERE report_month = (SELECT MAX(report_month) FROM filtered)
+                )
                 SELECT
                     {xDim}                AS x_label,
                     {yDim}                AS y_label,
@@ -512,8 +580,7 @@ namespace RMS.Persistence.Repositories.Cards
                         (SUM(total_cards) - SUM(prev_total_cards)) * 100.0 /
                         NULLIF(SUM(prev_total_cards), 0), 2), 0) AS mom_pct,
                     CASE WHEN SUM(total_cards) >= COALESCE(SUM(prev_total_cards), 0) THEN 1 ELSE 0 END AS mom_is_up
-                FROM mv_card_portfolio m
-                {filter.WhereClause}
+                FROM latest_snap
                 GROUP BY {xDim}, {yDim}
                 ORDER BY {xDim}, cnt DESC
                 """;

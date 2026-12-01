@@ -43,6 +43,7 @@ namespace RMS.Domain.Entities.Oracle.CardPortfolio
             public string PaymentScheme { get; set; } = "";
             public long TotalCards { get; set; }
             public double SharePercent { get; set; }
+            public DateTime? SnapshotMonth { get; set; }
         }
 
         public class TopCardsResponse

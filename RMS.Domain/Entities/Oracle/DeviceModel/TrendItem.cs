@@ -29,4 +29,8 @@ public class DeviceTrendRequest
     public DateTime DateTo { get; set; }
     public string? Dimension { get; set; }
     public List<string>? DimensionValues { get; set; }
+    public List<string>? BankNames { get; set; }
+    public List<string>? RegionNames { get; set; }
+    public List<string>? MccNames { get; set; }
+    public List<string>? RetailCategories { get; set; }
 }

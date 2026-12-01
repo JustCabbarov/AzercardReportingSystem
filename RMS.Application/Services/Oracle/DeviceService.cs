@@ -117,10 +117,14 @@ namespace RMS.Application.Services.Oracle
             {
                 var unionResponse = await _repo.GetTrendAsync(new DeviceTrendRequest
                 {
-                    DateFrom        = historyStart,
-                    DateTo          = endDate,
-                    Dimension       = r.Dimension,
-                    DimensionValues = r.DimensionValues
+                    DateFrom         = historyStart,
+                    DateTo           = endDate,
+                    Dimension        = r.Dimension,
+                    DimensionValues  = r.DimensionValues,
+                    BankNames        = r.BankNames,
+                    RegionNames      = r.RegionNames,
+                    MccNames         = r.MccNames,
+                    RetailCategories = r.RetailCategories
                 });
 
                 historyResponse = unionResponse;
@@ -143,10 +147,14 @@ namespace RMS.Application.Services.Oracle
                 var responseTask = _repo.GetTrendAsync(r);
                 var historyTask = _repo.GetTrendAsync(new DeviceTrendRequest
                 {
-                    DateFrom        = historyStart,
-                    DateTo          = endDate,
-                    Dimension       = r.Dimension,
-                    DimensionValues = r.DimensionValues
+                    DateFrom         = historyStart,
+                    DateTo           = endDate,
+                    Dimension        = r.Dimension,
+                    DimensionValues  = r.DimensionValues,
+                    BankNames        = r.BankNames,
+                    RegionNames      = r.RegionNames,
+                    MccNames         = r.MccNames,
+                    RetailCategories = r.RetailCategories
                 });
 
                 await Task.WhenAll(responseTask, historyTask);
