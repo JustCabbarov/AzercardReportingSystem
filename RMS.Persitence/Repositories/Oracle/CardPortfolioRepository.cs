@@ -43,6 +43,8 @@ namespace RMS.Persistence.Repositories.Cards
                 .AddList($"{alias}.status_3d", "Status3d", f.Status3Ds)
                 .AddList($"{alias}.base_currency_name", "Currency", f.BaseCurrencies)
                 .AddList($"{alias}.card_product_name", "CardProduct", f.CardProductNames)
+                .AddList($"{alias}.contactless_status", "ContactlessStatuses", f.ContactlessStatuses)
+                .AddList($"{alias}.exp_status", "ExpStatuses", f.ExpStatuses)
                 .AddPeriodRange($"{alias}.report_month", "FromMonth", "ToMonth", f.FromMonth, f.ToMonth,
                     d => new DateTime(d.Year, d.Month, 1));
 

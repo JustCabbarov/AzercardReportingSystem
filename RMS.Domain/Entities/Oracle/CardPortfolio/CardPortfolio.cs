@@ -18,6 +18,8 @@ namespace RMS.Domain.Entities.Oracle.CardPortfolio
             public List<string>? ProductTypes { get; set; }
             public string? ContactlessStatus { get; set; }
             public string? ExpStatus { get; set; }
+            public List<string>? ContactlessStatuses { get; set; }
+            public List<string>? ExpStatuses { get; set; }
             public List<string>? Status3Ds { get; set; }
             public List<string>? BaseCurrencies { get; set; }
             public List<string>? CardProductNames { get; set; }
