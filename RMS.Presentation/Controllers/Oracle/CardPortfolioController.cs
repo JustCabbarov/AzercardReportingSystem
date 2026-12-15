@@ -21,24 +21,24 @@ namespace RMS.API.Controllers
             => Ok(await _service.GetFilterOptionsAsync(ct));
         
         [HttpGet("top-cards")]
-        public async Task<IActionResult> GetTopCards([FromQuery] CardPortfolioFilter f, [FromQuery] string? dimension)
-            => Ok(await _service.GetTopCardsAsync(f, dimension));
+        public async Task<IActionResult> GetTopCards([FromQuery] CardPortfolioFilter f, [FromQuery] string? dimension, CancellationToken ct = default)
+            => Ok(await _service.GetTopCardsAsync(f, dimension, ct));
 
         [HttpGet("cross-table")]
-        public async Task<IActionResult> GetCrossTable([FromQuery] CrossTableRequest request)
-            => Ok(await _service.GetCrossTableAsync(request));
+        public async Task<IActionResult> GetCrossTable([FromQuery] CrossTableRequest request, CancellationToken ct = default)
+            => Ok(await _service.GetCrossTableAsync(request, ct));
 
         [HttpGet("pay-chart")]
-        public async Task<IActionResult> GetPayChart([FromQuery] PayChartRequest request)
-            => Ok(await _service.GetPayChartAsync(request));
+        public async Task<IActionResult> GetPayChart([FromQuery] PayChartRequest request, CancellationToken ct = default)
+            => Ok(await _service.GetPayChartAsync(request, ct));
 
         [HttpGet("trend")]
-        public async Task<IActionResult> GetTrend([FromQuery] TrendChartRequest request)
-            => Ok(await _service.GetTrendAsync(request));
+        public async Task<IActionResult> GetTrend([FromQuery] TrendChartRequest request, CancellationToken ct = default)
+            => Ok(await _service.GetTrendAsync(request, ct));
 
         [HttpGet("xy-chart")]
-        public async Task<IActionResult> GetXyChart([FromQuery] XyChartRequest request)
-            => Ok(await _service.GetXyChartAsync(request));
+        public async Task<IActionResult> GetXyChart([FromQuery] XyChartRequest request, CancellationToken ct = default)
+            => Ok(await _service.GetXyChartAsync(request, ct));
     }
 }
 

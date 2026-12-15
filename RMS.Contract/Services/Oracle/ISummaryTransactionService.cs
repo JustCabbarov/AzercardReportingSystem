@@ -10,6 +10,6 @@ namespace RMS.Contract.Services.Oracle
 
     public interface ISummaryTransactionService
     {
-        Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter);
+        Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter, CancellationToken ct = default);
     }
 }

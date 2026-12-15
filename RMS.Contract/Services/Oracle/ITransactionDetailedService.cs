@@ -9,8 +9,8 @@ namespace RMS.Contract.Services.Oracle
 {
     public interface ITransactionDetailedService
     {
-        Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter);
-        Task<List<BankDistributionDto>> GetTargetBanksAsync(TransactionFilterRequest filter);
-        Task<List<DeviceDistributionDto>> GetAcquiringDevicesAsync(TransactionFilterRequest filter);
+        Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter, CancellationToken ct = default);
+        Task<List<BankDistributionDto>> GetTargetBanksAsync(TransactionFilterRequest filter, CancellationToken ct = default);
+        Task<List<DeviceDistributionDto>> GetAcquiringDevicesAsync(TransactionFilterRequest filter, CancellationToken ct = default);
     }
 }

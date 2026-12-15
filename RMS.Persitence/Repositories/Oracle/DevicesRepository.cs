@@ -54,13 +54,13 @@ namespace RMS.Persitence.Repositories.Oracle
         }
 
         // ── /api/filters (single-pass GROUPING SETS) ──────────────────
-        public async Task<DeviceAllFilters> GetAllFiltersAsync()
+        public async Task<DeviceAllFilters> GetAllFiltersAsync(CancellationToken ct = default)
         {
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedAllFilters is not null && DateTime.UtcNow < _allFiltersExpiry)
                 return _cachedAllFilters;
 
             // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
-            var acquired = await _allFiltersLock.WaitAsync(TimeSpan.FromSeconds(10));
+            var acquired = await _allFiltersLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _cachedAllFilters is not null && DateTime.UtcNow < _allFiltersExpiry)
@@ -111,7 +111,9 @@ namespace RMS.Persitence.Repositories.Oracle
                     _connStr,
                     db => db.QueryAsync<DeviceFilterRow>(new CommandDefinition(
                         sql,
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                    ct)).ToList();
 
                 List<string> Pick(string key) => rows
                     .Where(r => r.Col_Key == key && r.Dim_Value is not null)
@@ -141,7 +143,7 @@ namespace RMS.Persitence.Repositories.Oracle
         }
 
         // ── /api/filters ─────────────────────────────────────────────
-        public async Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension)
+        public async Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension, CancellationToken ct = default)
         {
             var allowedColumns = new HashSet<string>
             {
@@ -157,7 +159,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
             var colLock = _filterLocks.GetOrAdd(col, _ => new SemaphoreSlim(1, 1));
             // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
-            var acquired = await colLock.WaitAsync(TimeSpan.FromSeconds(10));
+            var acquired = await colLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _filterCache.TryGetValue(col, out cached) && DateTime.UtcNow < cached.Expiry)
@@ -169,7 +171,9 @@ namespace RMS.Persitence.Repositories.Oracle
                     _connStr,
                     db => db.QueryAsync<FilterValue>(new CommandDefinition(
                         sql,
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                    ct)).ToList();
                 if (OracleRepositoryBase.StaticCacheEnabled)
                     _filterCache[col] = (DateTime.UtcNow.AddMinutes(30), list);
                 return list;
@@ -185,7 +189,8 @@ namespace RMS.Persitence.Repositories.Oracle
         public async Task<IEnumerable<SummaryItem>> GetSummaryAsync(
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
-            List<string>? mccNames, List<string>? retailCategories)
+            List<string>? mccNames, List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(bankNames, regionNames, mccNames, retailCategories)
                 .AddPeriodRange("report_month", "DateFrom", "DateTo", dateFrom, dateTo,
@@ -206,7 +211,9 @@ namespace RMS.Persitence.Repositories.Oracle
                 db => db.QueryAsync<SummaryItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
         }
 
         // ── /api/share ───────────────────────────────────────────────
@@ -216,7 +223,8 @@ namespace RMS.Persitence.Repositories.Oracle
      List<string>? bankNames = null,
      List<string>? regionNames = null,
      List<string>? mccNames = null,
-     List<string>? retailCategories = null)
+     List<string>? retailCategories = null,
+     CancellationToken ct = default)
         {
             var allowedColumns = new HashSet<string>
     {
@@ -298,14 +306,17 @@ namespace RMS.Persitence.Repositories.Oracle
                 db => db.QueryAsync<ShareItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
         }
 
         // ── /api/mom-comparison ──────────────────────────────────────
         public async Task<IEnumerable<MomItem>> GetMomComparisonAsync(
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
-            List<string>? mccNames, List<string>? retailCategories)
+            List<string>? mccNames, List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(bankNames, regionNames, mccNames, retailCategories)
                 .AddPeriodRange("report_month", "DateFrom", "DateTo", dateFrom, dateTo,
@@ -326,11 +337,13 @@ namespace RMS.Persitence.Repositories.Oracle
                 db => db.QueryAsync<MomItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
         }
 
         // ── /api/trend ───────────────────────────────────────────────
-        public async Task<DeviceTrendResponse> GetTrendAsync(DeviceTrendRequest r)
+        public async Task<DeviceTrendResponse> GetTrendAsync(DeviceTrendRequest r, CancellationToken ct = default)
         {
             var allowedColumns = new HashSet<string>
             {
@@ -369,7 +382,9 @@ namespace RMS.Persitence.Repositories.Oracle
                 db => db.QueryAsync<DeviceTrendDbRow>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
 
             var series = rows
                 .GroupBy(x => x.Series_Label ?? "")
@@ -404,7 +419,8 @@ namespace RMS.Persitence.Repositories.Oracle
             DateTime dateFrom, DateTime dateTo,
             string xDimension, string yDimension,
             List<string>? bankNames, List<string>? regionNames,
-            List<string>? mccNames, List<string>? retailCategories)
+            List<string>? mccNames, List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var allowedColumns = new HashSet<string>
             {
@@ -480,25 +496,30 @@ namespace RMS.Persitence.Repositories.Oracle
                 db => db.QueryAsync<XyItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
         }
 
         // ── /api/latest-month ─────────────────────────────────────────
-        public async Task<DateTime> GetLatestReportMonthAsync()
+        public async Task<DateTime> GetLatestReportMonthAsync(CancellationToken ct = default)
         {
             var sql = "SELECT MAX(report_month) FROM mv_devices_base";
             return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.ExecuteScalarAsync<DateTime>(new CommandDefinition(
                     sql,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
         }
 
         // ── /api/total-devices ────────────────────────────────────────
         public async Task<object> GetTotalDevicesAsync(
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
-            List<string>? mccNames, List<string>? retailCategories)
+            List<string>? mccNames, List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(bankNames, regionNames, mccNames, retailCategories)
                 .AddPeriodRange("report_month", "DateFrom", "DateTo", dateFrom, dateTo,
@@ -528,7 +549,9 @@ namespace RMS.Persitence.Repositories.Oracle
                 db => db.QueryAsync<RetailCategoryTotalItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct)).ToList();
 
             return new
             {

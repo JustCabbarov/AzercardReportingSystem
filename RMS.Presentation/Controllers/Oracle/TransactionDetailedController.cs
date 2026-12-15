@@ -17,25 +17,25 @@ public class TransactionDetailedController : ControllerBase
 
     // GET api/transactiondetailed/summary
     [HttpGet("summary")]
-    public async Task<IActionResult> GetSummary([FromQuery] TransactionFilterRequest filter)
+    public async Task<IActionResult> GetSummary([FromQuery] TransactionFilterRequest filter, CancellationToken ct = default)
     {
-        var result = await _service.GetSummaryAsync(filter);
+        var result = await _service.GetSummaryAsync(filter, ct);
         return Ok(result);
     }
 
     // GET api/transactiondetailed/banks
     [HttpGet("banks")]
-    public async Task<IActionResult> GetTargetBanks([FromQuery] TransactionFilterRequest filter)
+    public async Task<IActionResult> GetTargetBanks([FromQuery] TransactionFilterRequest filter, CancellationToken ct = default)
     {
-        var result = await _service.GetTargetBanksAsync(filter);
+        var result = await _service.GetTargetBanksAsync(filter, ct);
         return Ok(result);
     }
 
     // GET api/transactiondetailed/devices
     [HttpGet("devices")]
-    public async Task<IActionResult> GetAcquiringDevices([FromQuery] TransactionFilterRequest filter)
+    public async Task<IActionResult> GetAcquiringDevices([FromQuery] TransactionFilterRequest filter, CancellationToken ct = default)
     {
-        var result = await _service.GetAcquiringDevicesAsync(filter);
+        var result = await _service.GetAcquiringDevicesAsync(filter, ct);
         return Ok(result);
     }
 }

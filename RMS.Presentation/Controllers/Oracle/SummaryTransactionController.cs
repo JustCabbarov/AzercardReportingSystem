@@ -21,9 +21,9 @@ namespace RMS.Presentation.Controllers.Oracle
         /// GET api/summarytransaction/summary
         /// </summary>
         [HttpGet("summary")]
-        public async Task<IActionResult> GetSummary([FromQuery] SummaryFilterRequest filter)
+        public async Task<IActionResult> GetSummary([FromQuery] SummaryFilterRequest filter, CancellationToken ct = default)
         {
-            var result = await _service.GetSummaryAsync(filter);
+            var result = await _service.GetSummaryAsync(filter, ct);
             return Ok(result);
         }
     }

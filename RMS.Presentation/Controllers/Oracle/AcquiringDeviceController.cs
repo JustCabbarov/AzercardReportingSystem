@@ -26,16 +26,16 @@ namespace RMS.Presentation.Controllers.Oracle
         }
 
         [HttpGet("dashboard")]
-        public async Task<IActionResult> GetDashboard([FromQuery] AcquiringDeviceFilter f)
+        public async Task<IActionResult> GetDashboard([FromQuery] AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            var result = await _service.GetDashboardAsync(f);
+            var result = await _service.GetDashboardAsync(f, ct);
             return Ok(result);
         }
 
         [HttpGet("trend")]
-        public async Task<IActionResult> GetTrend([FromQuery] AcquiringTrendRequest r)
+        public async Task<IActionResult> GetTrend([FromQuery] AcquiringTrendRequest r, CancellationToken ct = default)
         {
-            var result = await _service.GetTrendAsync(r);
+            var result = await _service.GetTrendAsync(r, ct);
             return Ok(result);
         }
     }

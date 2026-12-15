@@ -29,51 +29,55 @@ namespace RMS.Application.Services.Oracle
                     LookupTtl,
                     ct);
 
-        public Task<DateTime> GetLatestReportMonthAsync()
+        public Task<DateTime> GetLatestReportMonthAsync(CancellationToken ct = default)
             => _cache is null
-                ? _repo.GetLatestReportMonthAsync()
-                : _cache.GetOrCreateAsync("oracle:lookup:cards:latest-month", _ => _repo.GetLatestReportMonthAsync(), LookupTtl);
+                ? _repo.GetLatestReportMonthAsync(ct)
+                : _cache.GetOrCreateAsync("oracle:lookup:cards:latest-month", token => _repo.GetLatestReportMonthAsync(token), LookupTtl, ct);
 
-        public Task<IEnumerable<TopSchemeCardDto>> GetTopCardsAsync(CardPortfolioFilter f, string? dimension)
+        public Task<IEnumerable<TopSchemeCardDto>> GetTopCardsAsync(CardPortfolioFilter f, string? dimension, CancellationToken ct = default)
             => _cache is null
-                ? _repo.GetTopCardsAsync(f, dimension)
+                ? _repo.GetTopCardsAsync(f, dimension, ct)
                 : _cache.GetOrCreateAsync(
                     CacheKeyBuilder.Build("oracle:data:cards:top-cards", f, ("Dimension", dimension)),
-                    _ => _repo.GetTopCardsAsync(f, dimension),
-                    DataTtl);
+                    token => _repo.GetTopCardsAsync(f, dimension, token),
+                    DataTtl,
+                    ct);
 
-        public Task<CrossTableResponse> GetCrossTableAsync(CrossTableRequest r)
+        public Task<CrossTableResponse> GetCrossTableAsync(CrossTableRequest r, CancellationToken ct = default)
             => _cache is null
-                ? _repo.GetCrossTableAsync(r)
+                ? _repo.GetCrossTableAsync(r, ct)
                 : _cache.GetOrCreateAsync(
                     CacheKeyBuilder.Build("oracle:data:cards:cross-table", r),
-                    _ => _repo.GetCrossTableAsync(r),
-                    DataTtl);
+                    token => _repo.GetCrossTableAsync(r, token),
+                    DataTtl,
+                    ct);
 
-        public Task<PayChartResponse> GetPayChartAsync(PayChartRequest r)
+        public Task<PayChartResponse> GetPayChartAsync(PayChartRequest r, CancellationToken ct = default)
             => _cache is null
-                ? _repo.GetPayChartAsync(r)
+                ? _repo.GetPayChartAsync(r, ct)
                 : _cache.GetOrCreateAsync(
                     CacheKeyBuilder.Build("oracle:data:cards:pay-chart", r),
-                    _ => _repo.GetPayChartAsync(r),
-                    DataTtl);
+                    token => _repo.GetPayChartAsync(r, token),
+                    DataTtl,
+                    ct);
 
         // ── TREND + GROWTH-RATE FORECAST ─────────────────────────────────────────
 
-        public Task<TrendChartResponse> GetTrendAsync(TrendChartRequest r)
+        public Task<TrendChartResponse> GetTrendAsync(TrendChartRequest r, CancellationToken ct = default)
             => _cache is null
-                ? ComputeTrendAsync(r)
+                ? ComputeTrendAsync(r, ct)
                 : _cache.GetOrCreateAsync(
                     CacheKeyBuilder.Build("oracle:data:cards:trend", r),
-                    _ => ComputeTrendAsync(r),
-                    DataTtl);
+                    token => ComputeTrendAsync(r, token),
+                    DataTtl,
+                    ct);
 
-        private async Task<TrendChartResponse> ComputeTrendAsync(TrendChartRequest r)
+        private async Task<TrendChartResponse> ComputeTrendAsync(TrendChartRequest r, CancellationToken ct = default)
         {
             var isMonthly = string.IsNullOrWhiteSpace(r.Granularity)
                 || r.Granularity.Trim().Equals("month", StringComparison.OrdinalIgnoreCase);
             if (!isMonthly)
-                return await _repo.GetTrendAsync(r);
+                return await _repo.GetTrendAsync(r, ct);
 
             // EndDate-dən sonrakı 12 ayı proqnozlaşdır; illik artım faizi üçün 24 aylıq tarixçə lazımdır
             var endDate = r.ToMonth ?? DateTime.Today;
@@ -88,7 +92,7 @@ namespace RMS.Application.Services.Oracle
 
             if (needsSeparateHistory)
             {
-                var responseTask = _repo.GetTrendAsync(r);
+                var responseTask = _repo.GetTrendAsync(r, ct);
                 var historyTask = _repo.GetTrendAsync(new TrendChartRequest
                 {
                     FromMonth         = historyStart,
@@ -107,7 +111,7 @@ namespace RMS.Application.Services.Oracle
                     Dimension         = r.Dimension,
                     DimValues         = r.DimValues,
                     Granularity       = "month"
-                });
+                }, ct);
 
                 await Task.WhenAll(responseTask, historyTask);
                 response = await responseTask;
@@ -115,7 +119,7 @@ namespace RMS.Application.Services.Oracle
             }
             else
             {
-                response = await _repo.GetTrendAsync(r);
+                response = await _repo.GetTrendAsync(r, ct);
                 historyResponse = response;
             }
 
@@ -167,12 +171,13 @@ namespace RMS.Application.Services.Oracle
 
         // ── DİGƏR METODLAR ───────────────────────────────────────────────────────
 
-        public Task<XyChartResponse> GetXyChartAsync(XyChartRequest r)
+        public Task<XyChartResponse> GetXyChartAsync(XyChartRequest r, CancellationToken ct = default)
             => _cache is null
-                ? _repo.GetXyChartAsync(r)
+                ? _repo.GetXyChartAsync(r, ct)
                 : _cache.GetOrCreateAsync(
                     CacheKeyBuilder.Build("oracle:data:cards:xy-chart", r),
-                    _ => _repo.GetXyChartAsync(r),
-                    DataTtl);
+                    token => _repo.GetXyChartAsync(r, token),
+                    DataTtl,
+                    ct);
     }
 }

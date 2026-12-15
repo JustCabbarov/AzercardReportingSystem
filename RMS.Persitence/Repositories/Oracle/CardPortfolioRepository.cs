@@ -270,14 +270,16 @@ namespace RMS.Persistence.Repositories.Cards
         // ─────────────────────────────────────────────
         // LATEST MONTH
         // ─────────────────────────────────────────────
-        public async Task<DateTime> GetLatestReportMonthAsync()
+        public async Task<DateTime> GetLatestReportMonthAsync(CancellationToken ct = default)
         {
             const string sql = "SELECT MAX(report_month) FROM mv_card_portfolio";
             return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.ExecuteScalarAsync<DateTime>(new CommandDefinition(
                     sql,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
         }
 
         // ─────────────────────────────────────────────
@@ -285,7 +287,8 @@ namespace RMS.Persistence.Repositories.Cards
         // ─────────────────────────────────────────────
         public async Task<IEnumerable<TopSchemeCardDto>> GetTopCardsAsync(
             CardPortfolioFilter f,
-            string? dimension)
+            string? dimension,
+            CancellationToken ct = default)
         {
             var allowedColumns = new HashSet<string>
             {
@@ -363,13 +366,15 @@ namespace RMS.Persistence.Repositories.Cards
                 db => db.QueryAsync<TopSchemeCardDto>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
         }
 
         // ─────────────────────────────────────────────
         // CROSS TABLE
         // ─────────────────────────────────────────────
-        public async Task<CrossTableResponse> GetCrossTableAsync(CrossTableRequest r)
+        public async Task<CrossTableResponse> GetCrossTableAsync(CrossTableRequest r, CancellationToken ct = default)
         {
             var dim = SafeDim(r.RowDimension);
             var filter = BuildCommonFilter(r, "m");
@@ -408,7 +413,9 @@ namespace RMS.Persistence.Repositories.Cards
                 db => db.QueryAsync<CrossTableDbItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct)).ToList();
 
             var colHeaders = rows
                 .Select(x => x.Product_Type ?? "")
@@ -446,7 +453,7 @@ namespace RMS.Persistence.Repositories.Cards
         // ─────────────────────────────────────────────
         // PAY CHART
         // ─────────────────────────────────────────────
-        public async Task<PayChartResponse> GetPayChartAsync(PayChartRequest r)
+        public async Task<PayChartResponse> GetPayChartAsync(PayChartRequest r, CancellationToken ct = default)
         {
             var dim = SafeDim(r.Dimension);
             var filter = BuildCommonFilter(r, "m");
@@ -478,7 +485,9 @@ namespace RMS.Persistence.Repositories.Cards
                 db => db.QueryAsync<PayChartDbItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
 
             return new PayChartResponse
             {
@@ -501,7 +510,7 @@ namespace RMS.Persistence.Repositories.Cards
         // ─────────────────────────────────────────────
         // TREND
         // ─────────────────────────────────────────────
-        public async Task<TrendChartResponse> GetTrendAsync(TrendChartRequest r)
+        public async Task<TrendChartResponse> GetTrendAsync(TrendChartRequest r, CancellationToken ct = default)
         {
             var dim = SafeDim(r.Dimension);
             var filter = BuildCommonFilter(r, "m");
@@ -548,7 +557,9 @@ namespace RMS.Persistence.Repositories.Cards
                 db => db.QueryAsync<TrendDbItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
 
             var series = rows
                 .GroupBy(x => x.Series_Label ?? "")
@@ -575,7 +586,7 @@ namespace RMS.Persistence.Repositories.Cards
         // ─────────────────────────────────────────────
         // XY CHART
         // ─────────────────────────────────────────────
-        public async Task<XyChartResponse> GetXyChartAsync(XyChartRequest r)
+        public async Task<XyChartResponse> GetXyChartAsync(XyChartRequest r, CancellationToken ct = default)
         {
             var xDim = SafeDim(r.XDimension);
             var yDim = SafeDim(r.YDimension);
@@ -619,7 +630,9 @@ namespace RMS.Persistence.Repositories.Cards
                 db => db.QueryAsync<XyChartDbItem>(new CommandDefinition(
                     sql,
                     filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct)).ToList();
 
             return new XyChartResponse
             {

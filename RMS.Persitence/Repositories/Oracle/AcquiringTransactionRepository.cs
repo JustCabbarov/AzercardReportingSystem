@@ -245,20 +245,22 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         // LATEST REPORT DATE
         // ─────────────────────────────────────────────
-        public async Task<DateTime> GetLatestReportDateAsync()
+        public async Task<DateTime> GetLatestReportDateAsync(CancellationToken ct = default)
         {
             const string sql = "SELECT MAX(report_date) FROM mv_acquiring_device_transaction";
             return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.ExecuteScalarAsync<DateTime>(new CommandDefinition(
                     sql,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct);
         }
 
         // ─────────────────────────────────────────────
         // DEVICE SUMMARY
         // ─────────────────────────────────────────────
-        public async Task<List<DeviceSummaryRow>> GetDeviceSummaryAsync(AcquiringDeviceFilter f)
+        public async Task<List<DeviceSummaryRow>> GetDeviceSummaryAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(f);
             var divisor = GetDivisor(f.AmountUnit);
@@ -283,13 +285,14 @@ namespace RMS.Persitence.Repositories.Oracle
             return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.QueryAsync<DeviceSummaryRow>(new CommandDefinition(
-                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
         }
 
         // ─────────────────────────────────────────────
         // PIE CHART
         // ─────────────────────────────────────────────
-        public async Task<List<AcqPieItem>> GetPieChartAsync(AcquiringDeviceFilter f)
+        public async Task<List<AcqPieItem>> GetPieChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(f);
             var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
@@ -320,13 +323,14 @@ namespace RMS.Persitence.Repositories.Oracle
             return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.QueryAsync<AcqPieItem>(new CommandDefinition(
-                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
         }
 
         // ─────────────────────────────────────────────
         // TRANS GROUP CHART
         // ─────────────────────────────────────────────
-        public async Task<List<TransGroupItem>> GetTransGroupChartAsync(AcquiringDeviceFilter f)
+        public async Task<List<TransGroupItem>> GetTransGroupChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(f);
             var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
@@ -357,13 +361,14 @@ namespace RMS.Persitence.Repositories.Oracle
             return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.QueryAsync<TransGroupItem>(new CommandDefinition(
-                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
         }
 
         // ─────────────────────────────────────────────
         // PAYMENT SYSTEM CHART
         // ─────────────────────────────────────────────
-        public async Task<List<PaymentSystemItem>> GetPaymentSystemChartAsync(AcquiringDeviceFilter f)
+        public async Task<List<PaymentSystemItem>> GetPaymentSystemChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(f);
             var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
@@ -394,13 +399,14 @@ namespace RMS.Persitence.Repositories.Oracle
             return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.QueryAsync<PaymentSystemItem>(new CommandDefinition(
-                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
         }
 
         // ─────────────────────────────────────────────
         // TREND CHART + PROQNOZ
         // ─────────────────────────────────────────────
-        public async Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r)
+        public async Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r, CancellationToken ct = default)
         {
             var dim = SafeDim(r.Dimension);
             var filter = BuildCommonFilter(r);
@@ -435,7 +441,8 @@ namespace RMS.Persitence.Repositories.Oracle
             var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.QueryAsync<AcqTrendDbRow>(new CommandDefinition(
-                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
 
             var series = rows
                 .GroupBy(x => x.Series_Label ?? "")
@@ -463,7 +470,7 @@ namespace RMS.Persitence.Repositories.Oracle
         };
 
         public async Task<(AcqTrendResponse Trend, AcqTrendResponse History)> GetTrendWithHistoryAsync(
-            AcquiringTrendRequest r, DateTime historyStart, DateTime historyEnd)
+            AcquiringTrendRequest r, DateTime historyStart, DateTime historyEnd, CancellationToken ct = default)
         {
             var dim = SafeDim(r.Dimension);
             var unionFilter = new FilterBuilder()
@@ -535,7 +542,8 @@ namespace RMS.Persitence.Repositories.Oracle
             var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.QueryAsync<AcqTrendWithHistoryDbRow>(new CommandDefinition(
-                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
 
             var trendSeries = rows
                 .Where(x => x.Req_Cnt > 0)
@@ -591,14 +599,14 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         // BANK CHARTS
         // ─────────────────────────────────────────────
-        public async Task<List<BankItem>> GetSourceBankChartAsync(AcquiringDeviceFilter f)
-            => await GetBankChartInternalAsync(f, "source_bank_name");
+        public async Task<List<BankItem>> GetSourceBankChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
+            => await GetBankChartInternalAsync(f, "source_bank_name", ct);
 
-        public async Task<List<BankItem>> GetTargetBankChartAsync(AcquiringDeviceFilter f)
-            => await GetBankChartInternalAsync(f, "target_bank_name");
+        public async Task<List<BankItem>> GetTargetBankChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
+            => await GetBankChartInternalAsync(f, "target_bank_name", ct);
 
         private async Task<List<BankItem>> GetBankChartInternalAsync(
-            AcquiringDeviceFilter f, string bankColumn)
+            AcquiringDeviceFilter f, string bankColumn, CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(f).AddRaw($"{bankColumn} IS NOT NULL");
             var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
@@ -630,20 +638,21 @@ namespace RMS.Persitence.Repositories.Oracle
             return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 db => db.QueryAsync<BankItem>(new CommandDefinition(
-                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
         }
 
         // ─────────────────────────────────────────────
         // DASHBOARD — bütün qrafiklər paralel
         // ─────────────────────────────────────────────
-        public async Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f)
+        public async Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            var t1 = GetDeviceSummaryAsync(f);
-            var t2 = GetPieChartAsync(f);
-            var t3 = GetTransGroupChartAsync(f);
-            var t4 = GetPaymentSystemChartAsync(f);
-            var t5 = GetSourceBankChartAsync(f);
-            var t6 = GetTargetBankChartAsync(f);
+            var t1 = GetDeviceSummaryAsync(f, ct);
+            var t2 = GetPieChartAsync(f, ct);
+            var t3 = GetTransGroupChartAsync(f, ct);
+            var t4 = GetPaymentSystemChartAsync(f, ct);
+            var t5 = GetSourceBankChartAsync(f, ct);
+            var t6 = GetTargetBankChartAsync(f, ct);
 
             await Task.WhenAll(t1, t2, t3, t4, t5, t6);
 

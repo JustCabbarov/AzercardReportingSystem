@@ -9,6 +9,6 @@ namespace RMS.Domain.Repositories.Oracle
 {
     public interface ISummaryTransactionRepository
     {
-        Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter);
+        Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter, CancellationToken ct = default);
     }
 }

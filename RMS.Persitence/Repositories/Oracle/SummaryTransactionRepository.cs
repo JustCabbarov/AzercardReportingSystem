@@ -29,7 +29,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         private OracleConnection Connect() => OracleConnectionFactory.Create(_connStr);
 
-        public async Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter)
+        public async Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter, CancellationToken ct = default)
         {
             var builder = BuildFilters(filter);
             var scale = (int)filter.Scale <= 0 ? 1 : (int)filter.Scale;
@@ -52,7 +52,9 @@ namespace RMS.Persitence.Repositories.Oracle
                 con => con.QueryAsync<SummaryRaw>(new CommandDefinition(
                     sql,
                     dp,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct)).ToList();
 
             return new SummaryTransactionResponse
             {

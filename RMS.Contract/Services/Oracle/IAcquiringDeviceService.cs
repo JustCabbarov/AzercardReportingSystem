@@ -11,8 +11,8 @@ namespace RMS.Contract.Services.Oracle
     public interface IAcquiringDeviceService
     {
         Task<AcquiringFilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default);
-        Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f);
-        Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r);
+        Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
+        Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r, CancellationToken ct = default);
     }
 
 }

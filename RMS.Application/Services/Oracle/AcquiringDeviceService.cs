@@ -28,37 +28,40 @@ public class AcquiringDeviceService : IAcquiringDeviceService
                 LookupTtl,
                 ct);
 
-    public Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f)
+    public Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         => _cache is null
-            ? _repo.GetDashboardAsync(f)
+            ? _repo.GetDashboardAsync(f, ct)
             : _cache.GetOrCreateAsync(
                 CacheKeyBuilder.Build("oracle:data:acquiring:dashboard", f),
-                _ => _repo.GetDashboardAsync(f),
-                DataTtl);
+                token => _repo.GetDashboardAsync(f, token),
+                DataTtl,
+                ct);
 
-    public Task<DateTime> GetLatestReportDateAsync()
+    public Task<DateTime> GetLatestReportDateAsync(CancellationToken ct = default)
         => _cache is null
-            ? _repo.GetLatestReportDateAsync()
+            ? _repo.GetLatestReportDateAsync(ct)
             : _cache.GetOrCreateAsync(
                 "oracle:lookup:acquiring:latest-date",
-                _ => _repo.GetLatestReportDateAsync(),
-                LookupTtl);
+                token => _repo.GetLatestReportDateAsync(token),
+                LookupTtl,
+                ct);
 
-    public Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r)
+    public Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r, CancellationToken ct = default)
         => _cache is null
-            ? ComputeTrendAsync(r)
+            ? ComputeTrendAsync(r, ct)
             : _cache.GetOrCreateAsync(
                 CacheKeyBuilder.Build("oracle:data:acquiring:trend", r),
-                _ => ComputeTrendAsync(r),
-                DataTtl);
+                token => ComputeTrendAsync(r, token),
+                DataTtl,
+                ct);
 
-    private async Task<AcqTrendResponse> ComputeTrendAsync(AcquiringTrendRequest r)
+    private async Task<AcqTrendResponse> ComputeTrendAsync(AcquiringTrendRequest r, CancellationToken ct = default)
     {
         // Proqnoz yalnız aylıq rejimdə tətbiq olunur
         var isMonthly = string.IsNullOrWhiteSpace(r.Granularity)
             || r.Granularity.Trim().Equals("month", StringComparison.OrdinalIgnoreCase);
         if (!isMonthly)
-            return await _repo.GetTrendAsync(r);
+            return await _repo.GetTrendAsync(r, ct);
 
         // EndDate-dən sonrakı 12 ayı proqnozlaşdır; illik artım faizi üçün 24 aylıq tarixçə lazımdır
         var endDate = r.ToDate ?? DateTime.Today;
@@ -73,11 +76,11 @@ public class AcquiringDeviceService : IAcquiringDeviceService
 
         if (needsSeparateHistory)
         {
-            (trendResponse, historyResponse) = await _repo.GetTrendWithHistoryAsync(r, historyStart, endDate);
+            (trendResponse, historyResponse) = await _repo.GetTrendWithHistoryAsync(r, historyStart, endDate, ct);
         }
         else
         {
-            trendResponse = await _repo.GetTrendAsync(r);
+            trendResponse = await _repo.GetTrendAsync(r, ct);
             historyResponse = trendResponse;
         }
 

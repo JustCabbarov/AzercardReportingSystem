@@ -10,15 +10,15 @@ namespace RMS.Domain.Repositories.Oracle
     public interface IAcquiringDeviceRepository
     {
         Task<AcquiringFilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default);
-        Task<DateTime> GetLatestReportDateAsync();
-        Task<List<DeviceSummaryRow>> GetDeviceSummaryAsync(AcquiringDeviceFilter f);
-        Task<List<AcqPieItem>> GetPieChartAsync(AcquiringDeviceFilter f);
-        Task<List<TransGroupItem>> GetTransGroupChartAsync(AcquiringDeviceFilter f);
-        Task<List<PaymentSystemItem>> GetPaymentSystemChartAsync(AcquiringDeviceFilter f);
-        Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r);
-        Task<(AcqTrendResponse Trend, AcqTrendResponse History)> GetTrendWithHistoryAsync(AcquiringTrendRequest r, DateTime historyStart, DateTime historyEnd);
-        Task<List<BankItem>> GetSourceBankChartAsync(AcquiringDeviceFilter f);
-        Task<List<BankItem>> GetTargetBankChartAsync(AcquiringDeviceFilter f);
-        Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f);
+        Task<DateTime> GetLatestReportDateAsync(CancellationToken ct = default);
+        Task<List<DeviceSummaryRow>> GetDeviceSummaryAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
+        Task<List<AcqPieItem>> GetPieChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
+        Task<List<TransGroupItem>> GetTransGroupChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
+        Task<List<PaymentSystemItem>> GetPaymentSystemChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
+        Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r, CancellationToken ct = default);
+        Task<(AcqTrendResponse Trend, AcqTrendResponse History)> GetTrendWithHistoryAsync(AcquiringTrendRequest r, DateTime historyStart, DateTime historyEnd, CancellationToken ct = default);
+        Task<List<BankItem>> GetSourceBankChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
+        Task<List<BankItem>> GetTargetBankChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
+        Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
     }
 }

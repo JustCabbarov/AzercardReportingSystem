@@ -9,10 +9,10 @@ namespace RMS.Contract.Services.Oracle
 {
     public interface ICardDashboardService
     {
-        Task<KpiSummaryResponse> GetKpiAsync(DashboardFilterRequest filter);
-        Task<List<TrendPoint>> GetTrendWithForecastAsync(DashboardFilterRequest filter);
-        Task<BreakdownResponse> GetBreakdownAsync(DashboardFilterRequest filter, BreakdownType type);
-        Task<DashboardResponse> GetFullDashboardAsync(DashboardFilterRequest filter);
+        Task<KpiSummaryResponse> GetKpiAsync(DashboardFilterRequest filter, CancellationToken ct = default);
+        Task<List<TrendPoint>> GetTrendWithForecastAsync(DashboardFilterRequest filter, CancellationToken ct = default);
+        Task<BreakdownResponse> GetBreakdownAsync(DashboardFilterRequest filter, BreakdownType type, CancellationToken ct = default);
+        Task<DashboardResponse> GetFullDashboardAsync(DashboardFilterRequest filter, CancellationToken ct = default);
         Task<FilterLookupResponse> GetFilterLookupsAsync(CancellationToken ct = default);
     }
 }

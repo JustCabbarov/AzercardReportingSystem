@@ -95,7 +95,7 @@ public class CardDashboardRepository : ICardDashboardRepository
         public decimal? TxCountPct { get; set; }
     }
 
-    public async Task<KpiSummaryResponse> GetKpiSummaryAsync(DashboardFilterRequest filter)
+    public async Task<KpiSummaryResponse> GetKpiSummaryAsync(DashboardFilterRequest filter, CancellationToken ct = default)
     {
         var fb = BuildFilter(filter);
 
@@ -113,7 +113,8 @@ public class CardDashboardRepository : ICardDashboardRepository
         var r = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
             _connStr,
             con => con.QuerySingleOrDefaultAsync<KpiDbRow>(new CommandDefinition(
-                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+            ct);
         if (r is null) return new();
 
         return new KpiSummaryResponse
@@ -127,7 +128,7 @@ public class CardDashboardRepository : ICardDashboardRepository
 
     // ── 2. TREND  (Widget 5) ──────────────────────────────────────────────────
 
-    public async Task<List<TrendPoint>> GetTrendAsync(DashboardFilterRequest filter)
+    public async Task<List<TrendPoint>> GetTrendAsync(DashboardFilterRequest filter, CancellationToken ct = default)
     {
         var fb = BuildFilter(filter);
         var col = PeriodColumn(filter.DateGrouping);
@@ -148,7 +149,8 @@ public class CardDashboardRepository : ICardDashboardRepository
         var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
             _connStr,
             con => con.QueryAsync<TrendDbRow>(new CommandDefinition(
-                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+            ct);
 
         return rows.Select(r =>
         {
@@ -181,7 +183,7 @@ public class CardDashboardRepository : ICardDashboardRepository
     // ── 3-6. BREAKDOWN  (Widget 6,7,8,9) ─────────────────────────────────────
 
     public async Task<BreakdownResponse> GetBreakdownAsync(
-        DashboardFilterRequest filter, BreakdownType type)
+        DashboardFilterRequest filter, BreakdownType type, CancellationToken ct = default)
     {
         var categoryCol = type switch
         {
@@ -214,7 +216,8 @@ public class CardDashboardRepository : ICardDashboardRepository
         var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
             _connStr,
             con => con.QueryAsync<BreakdownDbRow>(new CommandDefinition(
-                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+            ct);
 
         return new BreakdownResponse
         {

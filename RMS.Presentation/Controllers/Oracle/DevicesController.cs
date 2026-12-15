@@ -17,9 +17,9 @@ namespace RMS.Presentation.Controllers.Oracle
 
         // GET api/devices/filters
         [HttpGet("filters")]
-        public async Task<IActionResult> GetAllFilters()
+        public async Task<IActionResult> GetAllFilters(CancellationToken ct = default)
         {
-            var result = await _service.GetAllFiltersAsync();
+            var result = await _service.GetAllFiltersAsync(ct);
             return Ok(result);
         }
 
@@ -31,10 +31,11 @@ namespace RMS.Presentation.Controllers.Oracle
             [FromQuery] List<string>? bankNames,
             [FromQuery] List<string>? regionNames,
             [FromQuery] List<string>? mccNames,
-            [FromQuery] List<string>? retailCategories)
+            [FromQuery] List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var result = await _service.GetSummaryAsync(
-                dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+                dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, ct);
             return Ok(result);
         }
 
@@ -47,12 +48,13 @@ namespace RMS.Presentation.Controllers.Oracle
       [FromQuery] List<string>? bankNames,
       [FromQuery] List<string>? regionNames,
       [FromQuery] List<string>? mccNames,
-      [FromQuery] List<string>? retailCategories)
+      [FromQuery] List<string>? retailCategories,
+      CancellationToken ct = default)
         {
             
                 var result = await _service.GetShareAsync(
                     dateFrom, dateTo, dimension,
-                    bankNames, regionNames, mccNames, retailCategories);
+                    bankNames, regionNames, mccNames, retailCategories, ct);
                 return Ok(result);
             
            
@@ -66,10 +68,11 @@ namespace RMS.Presentation.Controllers.Oracle
             [FromQuery] List<string>? bankNames,
             [FromQuery] List<string>? regionNames,
             [FromQuery] List<string>? mccNames,
-            [FromQuery] List<string>? retailCategories)
+            [FromQuery] List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var result = await _service.GetMomComparisonAsync(
-                dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+                dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, ct);
             return Ok(result);
         }
 
@@ -83,7 +86,8 @@ namespace RMS.Presentation.Controllers.Oracle
             [FromQuery] List<string>? bankNames,
             [FromQuery] List<string>? regionNames,
             [FromQuery] List<string>? mccNames,
-            [FromQuery] List<string>? retailCategories)
+            [FromQuery] List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var result = await _service.GetTrendAsync(new DeviceTrendRequest
             {
@@ -95,7 +99,7 @@ namespace RMS.Presentation.Controllers.Oracle
                 RegionNames = regionNames,
                 MccNames = mccNames,
                 RetailCategories = retailCategories
-            });
+            }, ct);
             return Ok(result);
         }
 
@@ -109,19 +113,20 @@ namespace RMS.Presentation.Controllers.Oracle
             [FromQuery] List<string>? bankNames,
             [FromQuery] List<string>? regionNames,
             [FromQuery] List<string>? mccNames,
-            [FromQuery] List<string>? retailCategories)
+            [FromQuery] List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var result = await _service.GetXyAnalysisAsync(
                 dateFrom, dateTo, xDimension, yDimension,
-                bankNames, regionNames, mccNames, retailCategories);
+                bankNames, regionNames, mccNames, retailCategories, ct);
             return Ok(result);
         }
 
         // GET api/devices/latest-month
         [HttpGet("latest-month")]
-        public async Task<IActionResult> GetLatestMonth()
+        public async Task<IActionResult> GetLatestMonth(CancellationToken ct = default)
         {
-            var result = await _service.GetLatestReportMonthAsync();
+            var result = await _service.GetLatestReportMonthAsync(ct);
             return Ok(new { reportMonth = result });
         }
 
@@ -133,10 +138,11 @@ namespace RMS.Presentation.Controllers.Oracle
             [FromQuery] List<string>? bankNames,
             [FromQuery] List<string>? regionNames,
             [FromQuery] List<string>? mccNames,
-            [FromQuery] List<string>? retailCategories)
+            [FromQuery] List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             var result = await _service.GetTotalDevicesAsync(
-                dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+                dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, ct);
             return Ok(result);
         }
     }

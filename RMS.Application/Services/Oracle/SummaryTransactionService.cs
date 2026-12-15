@@ -17,12 +17,13 @@ namespace RMS.Application.Services.Oracle
             _cache = cache;
         }
 
-        public Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter)
+        public Task<SummaryTransactionResponse> GetSummaryAsync(SummaryFilterRequest filter, CancellationToken ct = default)
             => _cache is null
-                ? _repo.GetSummaryAsync(filter)
+                ? _repo.GetSummaryAsync(filter, ct)
                 : _cache.GetOrCreateAsync(
                     CacheKeyBuilder.Build("oracle:data:summarytx:summary", filter),
-                    _ => _repo.GetSummaryAsync(filter),
-                    DataTtl);
+                    token => _repo.GetSummaryAsync(filter, token),
+                    DataTtl,
+                    ct);
     }
 }

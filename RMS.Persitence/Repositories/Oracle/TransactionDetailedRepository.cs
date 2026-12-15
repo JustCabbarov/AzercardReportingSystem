@@ -22,7 +22,7 @@ namespace RMS.Persitence.Repositories.Oracle
         // =============================================
         // 1. KPI + Issuing Category + Target Bank bölgüsü
         // =============================================
-        public async Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter)
+        public async Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter, CancellationToken ct = default)
         {
             var builder = BuildFilters(filter);
             var measureCol = GetMeasureColumn(filter.Measure);
@@ -62,11 +62,13 @@ namespace RMS.Persitence.Repositories.Oracle
             var catTask = OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 con1 => con1.QueryAsync<DistributionRaw>(new CommandDefinition(
-                    catSql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    catSql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct);
             var targetTask = OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 con2 => con2.QueryAsync<DistributionRaw>(new CommandDefinition(
-                    targetSql, targetBuilder.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    targetSql, targetBuilder.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct);
             await Task.WhenAll(catTask, targetTask);
 
             var categories = (await catTask).Select(r => new CategoryDistributionDto
@@ -100,7 +102,7 @@ namespace RMS.Persitence.Repositories.Oracle
         // =============================================
         // 2. Source Bank bölgüsü (kaskad — Bank sütunu SOURCE_BANK_NAME göstərir)
         // =============================================
-        public async Task<List<BankDistributionDto>> GetTargetBanksAsync(TransactionFilterRequest filter)
+        public async Task<List<BankDistributionDto>> GetTargetBanksAsync(TransactionFilterRequest filter, CancellationToken ct = default)
         {
             var builder = BuildFilters(filter, includeSourceBank: false);
 
@@ -125,7 +127,8 @@ namespace RMS.Persitence.Repositories.Oracle
             var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 con => con.QueryAsync<DistributionRaw>(new CommandDefinition(
-                    sql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    sql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct);
 
             return rows.Select(r => new BankDistributionDto
             {
@@ -139,7 +142,7 @@ namespace RMS.Persitence.Repositories.Oracle
         // =============================================
         // 3. Acquiring Device bölgüsü
         // =============================================
-        public async Task<List<DeviceDistributionDto>> GetAcquiringDevicesAsync(TransactionFilterRequest filter)
+        public async Task<List<DeviceDistributionDto>> GetAcquiringDevicesAsync(TransactionFilterRequest filter, CancellationToken ct = default)
         {
             var builder = BuildFilters(filter);
 
@@ -164,7 +167,8 @@ namespace RMS.Persitence.Repositories.Oracle
             var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
                 _connStr,
                 con => con.QueryAsync<DistributionRaw>(new CommandDefinition(
-                    sql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+                    sql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct);
 
             return rows.Select(r => new DeviceDistributionDto
             {

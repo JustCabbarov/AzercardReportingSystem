@@ -17,27 +17,30 @@ public class TransactionDetailedService : ITransactionDetailedService
         _cache = cache;
     }
 
-    public Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter)
+    public Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter, CancellationToken ct = default)
         => _cache is null
-            ? _repo.GetSummaryAsync(filter)
+            ? _repo.GetSummaryAsync(filter, ct)
             : _cache.GetOrCreateAsync(
                 CacheKeyBuilder.Build("oracle:data:txdetailed:summary", filter),
-                _ => _repo.GetSummaryAsync(filter),
-                DataTtl);
+                token => _repo.GetSummaryAsync(filter, token),
+                DataTtl,
+                ct);
 
-    public Task<List<BankDistributionDto>> GetTargetBanksAsync(TransactionFilterRequest filter)
+    public Task<List<BankDistributionDto>> GetTargetBanksAsync(TransactionFilterRequest filter, CancellationToken ct = default)
         => _cache is null
-            ? _repo.GetTargetBanksAsync(filter)
+            ? _repo.GetTargetBanksAsync(filter, ct)
             : _cache.GetOrCreateAsync(
                 CacheKeyBuilder.Build("oracle:data:txdetailed:banks", filter),
-                _ => _repo.GetTargetBanksAsync(filter),
-                DataTtl);
+                token => _repo.GetTargetBanksAsync(filter, token),
+                DataTtl,
+                ct);
 
-    public Task<List<DeviceDistributionDto>> GetAcquiringDevicesAsync(TransactionFilterRequest filter)
+    public Task<List<DeviceDistributionDto>> GetAcquiringDevicesAsync(TransactionFilterRequest filter, CancellationToken ct = default)
         => _cache is null
-            ? _repo.GetAcquiringDevicesAsync(filter)
+            ? _repo.GetAcquiringDevicesAsync(filter, ct)
             : _cache.GetOrCreateAsync(
                 CacheKeyBuilder.Build("oracle:data:txdetailed:devices", filter),
-                _ => _repo.GetAcquiringDevicesAsync(filter),
-                DataTtl);
+                token => _repo.GetAcquiringDevicesAsync(filter, token),
+                DataTtl,
+                ct);
 }

@@ -20,40 +20,44 @@ namespace RMS.Application.Services.Oracle
             _cache = cache;
         }
 
-        public Task<DeviceAllFilters> GetAllFiltersAsync()
+        public Task<DeviceAllFilters> GetAllFiltersAsync(CancellationToken ct = default)
             => _cache is null
-                ? _repo.GetAllFiltersAsync()
+                ? _repo.GetAllFiltersAsync(ct)
                 : _cache.GetOrCreateAsync(
                     "oracle:lookup:devices:filters:all",
-                    _ => _repo.GetAllFiltersAsync(),
-                    LookupTtl);
+                    token => _repo.GetAllFiltersAsync(token),
+                    LookupTtl,
+                    ct);
 
-        public async Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension)
+        public async Task<IEnumerable<FilterValue>> GetFiltersAsync(string dimension, CancellationToken ct = default)
         {
             if (_cache is null)
-                return await _repo.GetFiltersAsync(dimension);
+                return await _repo.GetFiltersAsync(dimension, ct);
 
             var key = $"oracle:lookup:devices:filters:{dimension.ToLowerInvariant()}";
             return await _cache.GetOrCreateAsync(
                 key,
-                async _ => (await _repo.GetFiltersAsync(dimension)).ToList(),
-                LookupTtl);
+                async token => (await _repo.GetFiltersAsync(dimension, token)).ToList(),
+                LookupTtl,
+                ct);
         }
 
         public Task<IEnumerable<SummaryItem>> GetSummaryAsync(
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
-            List<string>? mccNames, List<string>? retailCategories)
+            List<string>? mccNames, List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             if (_cache is null)
-                return _repo.GetSummaryAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+                return _repo.GetSummaryAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, ct);
 
             var key = CacheKeyBuilder.Build("oracle:data:devices:summary", null,
                 ("From", dateFrom), ("To", dateTo),
                 ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
             return _cache.GetOrCreateAsync(key,
-                async _ => (IEnumerable<SummaryItem>)(await _repo.GetSummaryAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories)).ToList(),
-                DataTtl);
+                async token => (IEnumerable<SummaryItem>)(await _repo.GetSummaryAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, token)).ToList(),
+                DataTtl,
+                ct);
         }
 
         public Task<IEnumerable<ShareItem>> GetShareAsync(
@@ -62,46 +66,51 @@ namespace RMS.Application.Services.Oracle
             List<string>? bankNames,
             List<string>? regionNames,
             List<string>? mccNames,
-            List<string>? retailCategories)
+            List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             if (_cache is null)
-                return _repo.GetShareAsync(dateFrom, dateTo, dimension!, bankNames, regionNames, mccNames, retailCategories);
+                return _repo.GetShareAsync(dateFrom, dateTo, dimension!, bankNames, regionNames, mccNames, retailCategories, ct);
 
             var key = CacheKeyBuilder.Build("oracle:data:devices:share", null,
                 ("From", dateFrom), ("To", dateTo), ("Dim", dimension),
                 ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
             return _cache.GetOrCreateAsync(key,
-                async _ => (IEnumerable<ShareItem>)(await _repo.GetShareAsync(dateFrom, dateTo, dimension!, bankNames, regionNames, mccNames, retailCategories)).ToList(),
-                DataTtl);
+                async token => (IEnumerable<ShareItem>)(await _repo.GetShareAsync(dateFrom, dateTo, dimension!, bankNames, regionNames, mccNames, retailCategories, token)).ToList(),
+                DataTtl,
+                ct);
         }
 
         public Task<IEnumerable<MomItem>> GetMomComparisonAsync(
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
-            List<string>? mccNames, List<string>? retailCategories)
+            List<string>? mccNames, List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             if (_cache is null)
-                return _repo.GetMomComparisonAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+                return _repo.GetMomComparisonAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, ct);
 
             var key = CacheKeyBuilder.Build("oracle:data:devices:mom", null,
                 ("From", dateFrom), ("To", dateTo),
                 ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
             return _cache.GetOrCreateAsync(key,
-                async _ => (IEnumerable<MomItem>)(await _repo.GetMomComparisonAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories)).ToList(),
-                DataTtl);
+                async token => (IEnumerable<MomItem>)(await _repo.GetMomComparisonAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, token)).ToList(),
+                DataTtl,
+                ct);
         }
 
         // ── TREND + GROWTH-RATE FORECAST ─────────────────────────────────────────
 
-        public Task<DeviceTrendResponse> GetTrendAsync(DeviceTrendRequest r)
+        public Task<DeviceTrendResponse> GetTrendAsync(DeviceTrendRequest r, CancellationToken ct = default)
             => _cache is null
-                ? ComputeTrendAsync(r)
+                ? ComputeTrendAsync(r, ct)
                 : _cache.GetOrCreateAsync(
                     CacheKeyBuilder.Build("oracle:data:devices:trend", r),
-                    _ => ComputeTrendAsync(r),
-                    DataTtl);
+                    token => ComputeTrendAsync(r, token),
+                    DataTtl,
+                    ct);
 
-        private async Task<DeviceTrendResponse> ComputeTrendAsync(DeviceTrendRequest r)
+        private async Task<DeviceTrendResponse> ComputeTrendAsync(DeviceTrendRequest r, CancellationToken ct = default)
         {
             // EndDate-dən sonrakı 12 ayı proqnozlaşdır; illik artım faizi üçün 24 aylıq tarixçə lazımdır
             var endDate = r.DateTo;
@@ -125,7 +134,7 @@ namespace RMS.Application.Services.Oracle
                     RegionNames      = r.RegionNames,
                     MccNames         = r.MccNames,
                     RetailCategories = r.RetailCategories
-                });
+                }, ct);
 
                 historyResponse = unionResponse;
                 response = new DeviceTrendResponse
@@ -144,7 +153,7 @@ namespace RMS.Application.Services.Oracle
             }
             else if (r.DateFrom > historyStart)
             {
-                var responseTask = _repo.GetTrendAsync(r);
+                var responseTask = _repo.GetTrendAsync(r, ct);
                 var historyTask = _repo.GetTrendAsync(new DeviceTrendRequest
                 {
                     DateFrom         = historyStart,
@@ -155,7 +164,7 @@ namespace RMS.Application.Services.Oracle
                     RegionNames      = r.RegionNames,
                     MccNames         = r.MccNames,
                     RetailCategories = r.RetailCategories
-                });
+                }, ct);
 
                 await Task.WhenAll(responseTask, historyTask);
                 response = await responseTask;
@@ -163,7 +172,7 @@ namespace RMS.Application.Services.Oracle
             }
             else
             {
-                response = await _repo.GetTrendAsync(r);
+                response = await _repo.GetTrendAsync(r, ct);
             }
 
             var historyByLabel = historyResponse?.Series
@@ -218,38 +227,42 @@ namespace RMS.Application.Services.Oracle
             DateTime dateFrom, DateTime dateTo,
             string xDimension, string yDimension,
             List<string>? bankNames, List<string>? regionNames,
-            List<string>? mccNames, List<string>? retailCategories)
+            List<string>? mccNames, List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             if (_cache is null)
-                return _repo.GetXyAnalysisAsync(dateFrom, dateTo, xDimension, yDimension, bankNames, regionNames, mccNames, retailCategories);
+                return _repo.GetXyAnalysisAsync(dateFrom, dateTo, xDimension, yDimension, bankNames, regionNames, mccNames, retailCategories, ct);
 
             var key = CacheKeyBuilder.Build("oracle:data:devices:xy", null,
                 ("From", dateFrom), ("To", dateTo), ("X", xDimension), ("Y", yDimension),
                 ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
             return _cache.GetOrCreateAsync(key,
-                async _ => (IEnumerable<XyItem>)(await _repo.GetXyAnalysisAsync(dateFrom, dateTo, xDimension, yDimension, bankNames, regionNames, mccNames, retailCategories)).ToList(),
-                DataTtl);
+                async token => (IEnumerable<XyItem>)(await _repo.GetXyAnalysisAsync(dateFrom, dateTo, xDimension, yDimension, bankNames, regionNames, mccNames, retailCategories, token)).ToList(),
+                DataTtl,
+                ct);
         }
 
-        public Task<DateTime> GetLatestReportMonthAsync()
+        public Task<DateTime> GetLatestReportMonthAsync(CancellationToken ct = default)
             => _cache is null
-                ? _repo.GetLatestReportMonthAsync()
-                : _cache.GetOrCreateAsync("oracle:lookup:devices:latest-month", _ => _repo.GetLatestReportMonthAsync(), LookupTtl);
+                ? _repo.GetLatestReportMonthAsync(ct)
+                : _cache.GetOrCreateAsync("oracle:lookup:devices:latest-month", token => _repo.GetLatestReportMonthAsync(token), LookupTtl, ct);
 
         public Task<object> GetTotalDevicesAsync(
             DateTime dateFrom, DateTime dateTo,
             List<string>? bankNames, List<string>? regionNames,
-            List<string>? mccNames, List<string>? retailCategories)
+            List<string>? mccNames, List<string>? retailCategories,
+            CancellationToken ct = default)
         {
             if (_cache is null)
-                return _repo.GetTotalDevicesAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories);
+                return _repo.GetTotalDevicesAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, ct);
 
             var key = CacheKeyBuilder.Build("oracle:data:devices:total", null,
                 ("From", dateFrom), ("To", dateTo),
                 ("Banks", bankNames), ("Regions", regionNames), ("Mccs", mccNames), ("Retail", retailCategories));
             return _cache.GetOrCreateAsync(key,
-                _ => _repo.GetTotalDevicesAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories),
-                DataTtl);
+                token => _repo.GetTotalDevicesAsync(dateFrom, dateTo, bankNames, regionNames, mccNames, retailCategories, token),
+                DataTtl,
+                ct);
         }
     }
 }

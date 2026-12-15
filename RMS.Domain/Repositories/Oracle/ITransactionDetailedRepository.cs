@@ -9,8 +9,8 @@ namespace RMS.Domain.Repositories
 {
     public interface ITransactionDetailedRepository
     {
-        Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter);
-        Task<List<BankDistributionDto>> GetTargetBanksAsync(TransactionFilterRequest filter);
-        Task<List<DeviceDistributionDto>> GetAcquiringDevicesAsync(TransactionFilterRequest filter);
+        Task<TransactionSummaryResponse> GetSummaryAsync(TransactionFilterRequest filter, CancellationToken ct = default);
+        Task<List<BankDistributionDto>> GetTargetBanksAsync(TransactionFilterRequest filter, CancellationToken ct = default);
+        Task<List<DeviceDistributionDto>> GetAcquiringDevicesAsync(TransactionFilterRequest filter, CancellationToken ct = default);
     }
 }

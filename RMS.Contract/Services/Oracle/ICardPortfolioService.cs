@@ -11,11 +11,11 @@ namespace RMS.Contract.Services.Oracle
     public interface ICardPortfolioService
     {
         Task<FilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default);
-        Task<DateTime> GetLatestReportMonthAsync(); 
-        Task<IEnumerable<TopSchemeCardDto>> GetTopCardsAsync(CardPortfolioFilter f, string? dimension);
-        Task<CrossTableResponse> GetCrossTableAsync(CrossTableRequest request);
-        Task<PayChartResponse> GetPayChartAsync(PayChartRequest request);
-        Task<TrendChartResponse> GetTrendAsync(TrendChartRequest request);
-        Task<XyChartResponse> GetXyChartAsync(XyChartRequest request);
+        Task<DateTime> GetLatestReportMonthAsync(CancellationToken ct = default); 
+        Task<IEnumerable<TopSchemeCardDto>> GetTopCardsAsync(CardPortfolioFilter f, string? dimension, CancellationToken ct = default);
+        Task<CrossTableResponse> GetCrossTableAsync(CrossTableRequest request, CancellationToken ct = default);
+        Task<PayChartResponse> GetPayChartAsync(PayChartRequest request, CancellationToken ct = default);
+        Task<TrendChartResponse> GetTrendAsync(TrendChartRequest request, CancellationToken ct = default);
+        Task<XyChartResponse> GetXyChartAsync(XyChartRequest request, CancellationToken ct = default);
     }
 }

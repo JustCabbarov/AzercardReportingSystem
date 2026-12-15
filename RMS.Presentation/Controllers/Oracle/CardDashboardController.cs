@@ -18,8 +18,9 @@ namespace RMS.Presentation.Controllers.Oracle
         [HttpGet("dashboard")]
         [ProducesResponseType(typeof(DashboardResponse), 200)]
         public async Task<ActionResult<DashboardResponse>> GetDashboard(
-            [FromQuery] DashboardFilterRequest filter)
-            => Ok(await _svc.GetFullDashboardAsync(filter));
+            [FromQuery] DashboardFilterRequest filter,
+            CancellationToken ct = default)
+            => Ok(await _svc.GetFullDashboardAsync(filter, ct));
 
         // GET /api/carddashboard/filters
         [HttpGet("filters")]
