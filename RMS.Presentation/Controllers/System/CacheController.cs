@@ -66,9 +66,12 @@ public sealed class CacheController : ControllerBase
             warmup = new
             {
                 enabledOnStartup = _options.WarmupOnStartup && _options.Enabled,
+                dailyScheduleEnabled = _warmupService.DailyScheduleEnabled && _options.Enabled,
+                dailyScheduleTime = _warmupService.DailyScheduleDescription,
                 lastWarmupAt = snap.LastWarmupAt,
                 lastWarmupDurationMs = snap.LastWarmupDurationMs,
-                warmedEndpointsCount = snap.WarmedEndpointsCount
+                warmedEndpointsCount = snap.WarmedEndpointsCount,
+                nextScheduledWarmupAt = snap.NextScheduledWarmupAt
             }
         });
     }
@@ -101,11 +104,12 @@ public sealed class CacheController : ControllerBase
     [Authorize]
     public async Task<IActionResult> Warmup(CancellationToken ct = default)
     {
-        var (warmedCount, elapsedMs) = await _warmupService.WarmupAsync(ct);
+        var (warmedCount, totalCount, elapsedMs) = await _warmupService.WarmupAsync(ct);
         return Ok(new
         {
             message = "In-memory cache warmup tamamlandı.",
             warmedCount,
+            totalCount,
             elapsedMs
         });
     }

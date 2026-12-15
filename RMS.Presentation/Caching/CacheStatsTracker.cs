@@ -8,6 +8,7 @@ public sealed class CacheStatsTracker
     private long _lastWarmupDurationMs;
     private int _warmedEndpointsCount;
     private DateTimeOffset? _lastWarmupAt;
+    private DateTimeOffset? _nextScheduledWarmupAt;
 
     public void RecordHit() => Interlocked.Increment(ref _outputHits);
     public void RecordMiss() => Interlocked.Increment(ref _outputMisses);
@@ -20,7 +21,12 @@ public sealed class CacheStatsTracker
         _lastWarmupAt = DateTimeOffset.UtcNow;
     }
 
-    public (long Hits, long Misses, long Bypasses, double HitRatioPct, DateTimeOffset? LastWarmupAt, long LastWarmupDurationMs, int WarmedEndpointsCount) Snapshot()
+    public void SetNextScheduledWarmup(DateTimeOffset? nextRunUtc)
+    {
+        _nextScheduledWarmupAt = nextRunUtc;
+    }
+
+    public (long Hits, long Misses, long Bypasses, double HitRatioPct, DateTimeOffset? LastWarmupAt, long LastWarmupDurationMs, int WarmedEndpointsCount, DateTimeOffset? NextScheduledWarmupAt) Snapshot()
     {
         var hits = Interlocked.Read(ref _outputHits);
         var misses = Interlocked.Read(ref _outputMisses);
@@ -35,6 +41,7 @@ public sealed class CacheStatsTracker
             ratio,
             _lastWarmupAt,
             Interlocked.Read(ref _lastWarmupDurationMs),
-            Volatile.Read(ref _warmedEndpointsCount));
+            Volatile.Read(ref _warmedEndpointsCount),
+            _nextScheduledWarmupAt);
     }
 }
