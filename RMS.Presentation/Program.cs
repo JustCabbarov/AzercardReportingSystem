@@ -193,6 +193,12 @@ namespace RMS.Presentation
                 .GetRequiredService<RMS.Application.Caching.IInMemoryCacheService>()
                 .RegisterClearHook(RMS.Persitence.Repositories.Oracle.OracleRepositoryBase.ClearAllStaticCaches);
 
+            app.Use(async (context, next) =>
+            {
+                context.Items[GlobalExceptionHandler.RequestStartTimestampItemKey] = System.Diagnostics.Stopwatch.GetTimestamp();
+                await next();
+            });
+
             app.UseExceptionHandler();
 
             // Read-only HEAD -> GET bridge only for GET endpoints (Stream.Null discards body, auth & POST/PUT/DELETE unaffected).
