@@ -111,7 +111,10 @@ public sealed class OracleOutputCachePolicy : IOutputCachePolicy
         context.EnableOutputCaching = true;
         context.AllowCacheLookup = true;
         context.AllowCacheStorage = true;
-        context.AllowLocking = true; // Stampede protection on all concurrent Oracle analytics & lookup queries
+        // Disabled OutputCacheMiddleware locking: ASP.NET OutputCache locking has no wait timeout
+        // and held URLs blocked for hours/days when a single request stalled on a dead socket.
+        // Bounded stampede protection (10s lock wait) is handled in InMemoryCacheService instead.
+        context.AllowLocking = false;
         context.CacheVaryByRules.QueryKeys = "*";
         context.CacheVaryByRules.VaryByHost = false;
         context.ResponseExpirationTimeSpan = ttl;
