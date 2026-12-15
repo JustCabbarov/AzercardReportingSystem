@@ -254,7 +254,9 @@ public class CardDashboardRepository : ICardDashboardRepository
         if (OracleRepositoryBase.StaticCacheEnabled && _cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
             return _cachedLookups;
 
-        await _lookupsLock.WaitAsync(ct);
+        // Deliberate unguarded fallback after 10s lock wait to prevent one stuck request
+        // from cascading 504s across callers; bounded by CommandTimeout (75s) and MaxPoolSize (100).
+        var acquired = await _lookupsLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
         try
         {
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedLookups is not null && DateTime.UtcNow < _lookupsCacheExpiry)
@@ -349,7 +351,8 @@ public class CardDashboardRepository : ICardDashboardRepository
         }
         finally
         {
-            _lookupsLock.Release();
+            if (acquired)
+                _lookupsLock.Release();
         }
     }
 }

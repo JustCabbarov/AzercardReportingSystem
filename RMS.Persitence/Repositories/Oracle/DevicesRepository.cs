@@ -59,7 +59,8 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedAllFilters is not null && DateTime.UtcNow < _allFiltersExpiry)
                 return _cachedAllFilters;
 
-            await _allFiltersLock.WaitAsync();
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await _allFiltersLock.WaitAsync(TimeSpan.FromSeconds(10));
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _cachedAllFilters is not null && DateTime.UtcNow < _allFiltersExpiry)
@@ -134,7 +135,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                _allFiltersLock.Release();
+                if (acquired)
+                    _allFiltersLock.Release();
             }
         }
 
@@ -154,7 +156,8 @@ namespace RMS.Persitence.Repositories.Oracle
                 return cached.Data;
 
             var colLock = _filterLocks.GetOrAdd(col, _ => new SemaphoreSlim(1, 1));
-            await colLock.WaitAsync();
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await colLock.WaitAsync(TimeSpan.FromSeconds(10));
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _filterCache.TryGetValue(col, out cached) && DateTime.UtcNow < cached.Expiry)
@@ -173,7 +176,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                colLock.Release();
+                if (acquired)
+                    colLock.Release();
             }
         }
 

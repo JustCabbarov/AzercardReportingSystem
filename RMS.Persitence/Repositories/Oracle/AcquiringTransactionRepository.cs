@@ -99,7 +99,8 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
                 return _cachedFilterOptions;
 
-            await _filterOptionsLock.WaitAsync(ct);
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await _filterOptionsLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
@@ -236,7 +237,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                _filterOptionsLock.Release();
+                if (acquired)
+                    _filterOptionsLock.Release();
             }
         }
 

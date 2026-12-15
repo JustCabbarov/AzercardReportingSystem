@@ -564,7 +564,8 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
                 return _cachedCities;
 
-            await _citiesLock.WaitAsync(ct);
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await _citiesLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
@@ -599,7 +600,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                _citiesLock.Release();
+                if (acquired)
+                    _citiesLock.Release();
             }
         }
 
@@ -613,7 +615,8 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
                 return _cachedBanks;
 
-            await _banksLock.WaitAsync(ct);
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await _banksLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
@@ -642,7 +645,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                _banksLock.Release();
+                if (acquired)
+                    _banksLock.Release();
             }
         }
 
@@ -675,7 +679,8 @@ namespace RMS.Persitence.Repositories.Oracle
 
             if (_groupingSetsSupported)
             {
-                await _columnWarmLock.WaitAsync(ct);
+                // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+                var acquired = await _columnWarmLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
                 try
                 {
                     if (_groupingSetsSupported)
@@ -795,7 +800,8 @@ namespace RMS.Persitence.Repositories.Oracle
                 }
                 finally
                 {
-                    _columnWarmLock.Release();
+                    if (acquired)
+                        _columnWarmLock.Release();
                 }
             }
 
@@ -810,7 +816,8 @@ namespace RMS.Persitence.Repositories.Oracle
             if (!OracleRepositoryBase.StaticCacheEnabled || !_groupingSetsSupported)
                 return false;
 
-            await _columnWarmLock.WaitAsync(ct);
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await _columnWarmLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (!_groupingSetsSupported)
@@ -904,7 +911,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                _columnWarmLock.Release();
+                if (acquired)
+                    _columnWarmLock.Release();
             }
         }
 

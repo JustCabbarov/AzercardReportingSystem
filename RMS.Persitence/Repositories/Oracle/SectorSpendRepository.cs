@@ -222,7 +222,8 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
                 return _cachedBanks;
 
-            await _banksLock.WaitAsync(ct);
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await _banksLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
@@ -311,7 +312,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                _banksLock.Release();
+                if (acquired)
+                    _banksLock.Release();
             }
         }
 
@@ -320,7 +322,8 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
                 return _cachedMccGroups;
 
-            await _mccGroupsLock.WaitAsync(ct);
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await _mccGroupsLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (OracleRepositoryBase.StaticCacheEnabled && _cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
@@ -397,7 +400,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                _mccGroupsLock.Release();
+                if (acquired)
+                    _mccGroupsLock.Release();
             }
         }
     }

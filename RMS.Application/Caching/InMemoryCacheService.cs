@@ -1,14 +1,20 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace RMS.Application.Caching;
 
 public sealed class InMemoryCacheService : IInMemoryCacheService
 {
     private static readonly TimeSpan DefaultTtl = TimeSpan.FromHours(20);
+    // Lock wait (10s) + factory timeout (85s) = 95s worst case < nginx proxy_read_timeout (120s),
+    // leaving a 25s safety margin for serialization and compression.
+    private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan FactoryTimeout = TimeSpan.FromSeconds(85);
 
     private readonly IMemoryCache _cache;
+    private readonly ILogger<InMemoryCacheService>? _logger;
     private readonly ConcurrentDictionary<string, byte> _keys = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentBag<Action> _clearHooks = new();
@@ -19,9 +25,13 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
 
     public bool IsEnabled { get; }
 
-    public InMemoryCacheService(IMemoryCache cache, IConfiguration? configuration = null)
+    public InMemoryCacheService(
+        IMemoryCache cache,
+        IConfiguration? configuration = null,
+        ILogger<InMemoryCacheService>? logger = null)
     {
         _cache = cache;
+        _logger = logger;
         var raw = configuration?["CACHE_ENABLED"]
             ?? Environment.GetEnvironmentVariable("CACHE_ENABLED")
             ?? configuration?["InMemoryCache:Enabled"];
@@ -46,7 +56,7 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
         {
             Interlocked.Increment(ref _bypasses);
             using var bypassCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            bypassCts.CancelAfter(TimeSpan.FromSeconds(180));
+            bypassCts.CancelAfter(FactoryTimeout);
             return await factory(bypassCts.Token);
         }
 
@@ -57,7 +67,7 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
         }
 
         var keyLock = _locks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        await keyLock.WaitAsync(ct);
+        var acquired = await keyLock.WaitAsync(LockWaitTimeout, ct);
         try
         {
             if (_cache.TryGetValue(key, out cached) && cached is not null)
@@ -66,9 +76,20 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
                 return cached;
             }
 
+            if (!acquired)
+            {
+                // Deliberate fallback: if the lock holder is stuck (e.g. slow/stalled DB call),
+                // proceed unguarded instead of blocking/failing subsequent callers with 504.
+                // Stampede risk is bounded by CommandTimeout (75s), FactoryTimeout (85s), and MaxPoolSize (100).
+                _logger?.LogWarning(
+                    "InMemoryCache lock wait timed out after {TimeoutSeconds}s for key {CacheKey}; executing unguarded fallback.",
+                    LockWaitTimeout.TotalSeconds,
+                    key);
+            }
+
             Interlocked.Increment(ref _misses);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(180));
+            timeoutCts.CancelAfter(FactoryTimeout);
             var value = await factory(timeoutCts.Token);
 
             var options = new MemoryCacheEntryOptions
@@ -89,7 +110,8 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
         }
         finally
         {
-            keyLock.Release();
+            if (acquired)
+                keyLock.Release();
         }
     }
 

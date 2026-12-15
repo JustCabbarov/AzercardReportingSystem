@@ -402,7 +402,8 @@ namespace RMS.Persitence.Repositories.Oracle
 
             if (_groupingSetsSupported)
             {
-                await _columnWarmLock.WaitAsync(ct);
+                // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+                var acquired = await _columnWarmLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
                 try
                 {
                     if (_groupingSetsSupported)
@@ -523,7 +524,8 @@ namespace RMS.Persitence.Repositories.Oracle
                 }
                 finally
                 {
-                    _columnWarmLock.Release();
+                    if (acquired)
+                        _columnWarmLock.Release();
                 }
             }
 
@@ -538,7 +540,8 @@ namespace RMS.Persitence.Repositories.Oracle
             if (!OracleRepositoryBase.StaticCacheEnabled || !_groupingSetsSupported)
                 return false;
 
-            await _columnWarmLock.WaitAsync(ct);
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            var acquired = await _columnWarmLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
                 if (!_groupingSetsSupported)
@@ -620,7 +623,8 @@ namespace RMS.Persitence.Repositories.Oracle
             }
             finally
             {
-                _columnWarmLock.Release();
+                if (acquired)
+                    _columnWarmLock.Release();
             }
         }
 
