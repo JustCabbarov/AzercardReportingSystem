@@ -1,8 +1,11 @@
+using Microsoft.Extensions.Logging;
 using RMS.Application.Caching;
 using RMS.Contract.DTOs;
 using RMS.Contract.Services.Oracle;
 using RMS.Domain.Entities.Oracle;
+using RMS.Domain.Observability;
 using RMS.Domain.Repositories.Oracle;
+using System.Diagnostics;
 
 namespace RMS.Application.Services.Oracle
 {
@@ -13,11 +16,16 @@ namespace RMS.Application.Services.Oracle
 
         private readonly IAzMapRepository _repo;
         private readonly IInMemoryCacheService? _cache;
+        private readonly ILogger<AzMapService>? _logger;
 
-        public AzMapService(IAzMapRepository repo, IInMemoryCacheService? cache = null)
+        public AzMapService(
+            IAzMapRepository repo,
+            IInMemoryCacheService? cache = null,
+            ILogger<AzMapService>? logger = null)
         {
             _repo = repo;
             _cache = cache;
+            _logger = logger;
         }
 
         public Task<PagedResult<AzMapTransaction>> FilterAsync(
@@ -45,14 +53,29 @@ namespace RMS.Application.Services.Oracle
             };
 
             if (_cache is null)
-                return _repo.FilterAsync(transaction, pageReq, ct);
+                return FetchFilteredAsync(transaction, pageReq, ct);
 
             var key = CacheKeyBuilder.Build(
                 "oracle:data:azmap:filter",
                 f,
                 ("Page", pageReq?.Page),
                 ("PageSize", pageReq?.PageSize));
-            return _cache.GetOrCreateAsync(key, token => _repo.FilterAsync(transaction, pageReq, token), DataTtl, ct);
+            return _cache.GetOrCreateAsync(key, token => FetchFilteredAsync(transaction, pageReq, token), DataTtl, ct);
+        }
+
+        private async Task<PagedResult<AzMapTransaction>> FetchFilteredAsync(
+            AzMapTransaction transaction, PageRequest? pageReq, CancellationToken ct)
+        {
+            var telemetry = RequestTelemetryContext.Current;
+            var sw = Stopwatch.StartNew();
+            var result = await _repo.FilterAsync(transaction, pageReq, ct);
+            sw.Stop();
+
+            _logger?.LogInformation(
+                "AzMap FilterAsync tamamlandı: TotalCount={TotalCount}, RepoFetchMs={RepoFetchMs}, Endpoint={Endpoint}, RequestId={RequestId}",
+                result.TotalCount, sw.ElapsedMilliseconds, telemetry?.Endpoint ?? "none", telemetry?.RequestId ?? "none");
+
+            return result;
         }
 
         public Task<IEnumerable<CityAmountDto>> GetHeatmapDataAsync(

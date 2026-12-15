@@ -2,8 +2,11 @@ using Dapper;
 using Microsoft.Extensions.Configuration;
 using Oracle.ManagedDataAccess.Client;
 using RMS.Domain.Entities.Oracle;
+using RMS.Domain.Observability;
 using System.Collections.Concurrent;
 using System.Data;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace RMS.Persitence.Repositories.Oracle
 {
@@ -13,6 +16,13 @@ namespace RMS.Persitence.Repositories.Oracle
         // Nginx proxy_read_timeout = 120s. Keeping CommandTimeout at 75s leaves headroom
         // for lock wait (10s), transient read retry, and response serialization/compression.
         public const int DefaultCommandTimeoutSeconds = 75;
+        public const int SlowSqlThresholdMs = 2000;
+
+        /// <summary>
+        /// Optional delegate wired by Presentation layer: (isWarning, message).
+        /// Keeps RMS.Persitence independent from Serilog.
+        /// </summary>
+        public static Action<bool, string>? TelemetryLogger { get; set; }
 
         private static readonly ConcurrentDictionary<string, string> _normalizedCache = new(StringComparer.Ordinal);
 
@@ -81,17 +91,44 @@ namespace RMS.Persitence.Repositories.Oracle
         public static async Task<T> ExecuteReadWithRetryAsync<T>(
             string rawConnectionString,
             Func<OracleConnection, Task<T>> readAction,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            [CallerMemberName] string? operationName = null)
         {
+            var telemetry = RequestTelemetryContext.Current;
+            var endpoint = telemetry?.Endpoint ?? "background/startup";
+            var requestId = telemetry?.RequestId ?? "none";
+            var operation = operationName ?? "OracleRead";
+
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 using var conn = Create(rawConnectionString);
+                var sw = Stopwatch.StartNew();
                 try
                 {
-                    return await readAction(conn);
+                    var result = await readAction(conn);
+                    sw.Stop();
+                    var elapsedMs = sw.ElapsedMilliseconds;
+                    telemetry?.RecordSql(elapsedMs, isRetry: attempt > 0);
+
+                    if (elapsedMs >= SlowSqlThresholdMs)
+                    {
+                        TelemetryLogger?.Invoke(
+                            true,
+                            $"Slow Oracle SQL: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, Attempt={attempt + 1}, RequestId={requestId}");
+                    }
+
+                    return result;
                 }
                 catch (OracleException ex) when (attempt == 0 && IsTransientConnectionError(ex) && !ct.IsCancellationRequested)
                 {
+                    sw.Stop();
+                    var elapsedMs = sw.ElapsedMilliseconds;
+                    telemetry?.RecordSql(elapsedMs, isRetry: false);
+
+                    TelemetryLogger?.Invoke(
+                        true,
+                        $"Transient Oracle error ORA-{ex.Number}, clearing pool and retrying once: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, RequestId={requestId}");
+
                     try
                     {
                         OracleConnection.ClearPool(conn);
@@ -100,6 +137,23 @@ namespace RMS.Persitence.Repositories.Oracle
                     {
                         // Ignore pool-clear errors and proceed with single retry on fresh connection.
                     }
+                }
+                catch (OracleException ex)
+                {
+                    sw.Stop();
+                    var elapsedMs = sw.ElapsedMilliseconds;
+                    telemetry?.RecordSql(elapsedMs, isRetry: attempt > 0);
+
+                    TelemetryLogger?.Invoke(
+                        true,
+                        $"Oracle SQL failure ORA-{ex.Number}: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, Attempt={attempt + 1}, RequestId={requestId}, Message={ex.Message}");
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    sw.Stop();
+                    telemetry?.RecordSql(sw.ElapsedMilliseconds, isRetry: attempt > 0);
+                    throw;
                 }
             }
 
@@ -131,8 +185,9 @@ namespace RMS.Persitence.Repositories.Oracle
 
         protected Task<T> ExecuteReadWithRetryAsync<T>(
             Func<OracleConnection, Task<T>> readAction,
-            CancellationToken ct = default) =>
-            OracleConnectionFactory.ExecuteReadWithRetryAsync(_connectionString, readAction, ct);
+            CancellationToken ct = default,
+            [CallerMemberName] string? operationName = null) =>
+            OracleConnectionFactory.ExecuteReadWithRetryAsync(_connectionString, readAction, ct, operationName);
 
         public static void ClearAllStaticCaches()
         {

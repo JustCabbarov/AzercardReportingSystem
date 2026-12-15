@@ -16,6 +16,7 @@ using RMS.Persitence.Extensions;
 using RMS.Presentation.BackgroundServices;
 using RMS.Presentation.Caching;
 using RMS.Presentation.ExceptionHandler;
+using RMS.Presentation.Middleware;
 using Serilog;
 using System.IO.Compression;
 using System.Text;
@@ -193,11 +194,14 @@ namespace RMS.Presentation
                 .GetRequiredService<RMS.Application.Caching.IInMemoryCacheService>()
                 .RegisterClearHook(RMS.Persitence.Repositories.Oracle.OracleRepositoryBase.ClearAllStaticCaches);
 
-            app.Use(async (context, next) =>
-            {
-                context.Items[GlobalExceptionHandler.RequestStartTimestampItemKey] = System.Diagnostics.Stopwatch.GetTimestamp();
-                await next();
-            });
+            RMS.Persitence.Repositories.Oracle.OracleConnectionFactory.TelemetryLogger =
+                static (isWarning, message) =>
+                {
+                    if (isWarning) Log.Warning("{OracleTelemetry}", message);
+                    else Log.Information("{OracleTelemetry}", message);
+                };
+
+            app.UseMiddleware<RequestTimingMiddleware>();
 
             app.UseExceptionHandler();
 

@@ -1,9 +1,12 @@
+using Microsoft.Extensions.Logging;
 using RMS.Application.Caching;
 using RMS.Application.Forecasting;
 using RMS.Contract.Services.Oracle;
 using RMS.Domain.Entities.Oracle;
 using RMS.Domain.Entities.Oracle.AcquiringTransaction;
+using RMS.Domain.Observability;
 using RMS.Domain.Repositories.Oracle;
+using System.Diagnostics;
 
 public class AcquiringDeviceService : IAcquiringDeviceService
 {
@@ -12,11 +15,16 @@ public class AcquiringDeviceService : IAcquiringDeviceService
 
     private readonly IAcquiringDeviceRepository _repo;
     private readonly IInMemoryCacheService? _cache;
+    private readonly ILogger<AcquiringDeviceService>? _logger;
 
-    public AcquiringDeviceService(IAcquiringDeviceRepository repo, IInMemoryCacheService? cache = null)
+    public AcquiringDeviceService(
+        IAcquiringDeviceRepository repo,
+        IInMemoryCacheService? cache = null,
+        ILogger<AcquiringDeviceService>? logger = null)
     {
         _repo = repo;
         _cache = cache;
+        _logger = logger;
     }
 
     public Task<AcquiringFilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default)
@@ -57,6 +65,9 @@ public class AcquiringDeviceService : IAcquiringDeviceService
 
     private async Task<AcqTrendResponse> ComputeTrendAsync(AcquiringTrendRequest r, CancellationToken ct = default)
     {
+        var telemetry = RequestTelemetryContext.Current;
+        var sqlSw = Stopwatch.StartNew();
+
         // Proqnoz yalnız aylıq rejimdə tətbiq olunur
         var isMonthly = string.IsNullOrWhiteSpace(r.Granularity)
             || r.Granularity.Trim().Equals("month", StringComparison.OrdinalIgnoreCase);
@@ -83,7 +94,9 @@ public class AcquiringDeviceService : IAcquiringDeviceService
             trendResponse = await _repo.GetTrendAsync(r, ct);
             historyResponse = trendResponse;
         }
+        sqlSw.Stop();
 
+        var forecastSw = Stopwatch.StartNew();
         var historyByLabel = historyResponse?.Series
             .ToDictionary(s => s.Label, s => s.Points.Where(p => !p.IsForecast).ToList());
 
@@ -93,6 +106,11 @@ public class AcquiringDeviceService : IAcquiringDeviceService
             historyByLabel?.TryGetValue(series.Label, out historyPoints);
             AppendGrowthRateForecast(series, endDate, historyPoints);
         }
+        forecastSw.Stop();
+
+        _logger?.LogInformation(
+            "AcquiringDevice ComputeTrend tamamlandı: SeriesCount={SeriesCount}, SqlFetchMs={SqlMs}, ForecastMs={ForecastMs}, Endpoint={Endpoint}, RequestId={RequestId}",
+            trendResponse.Series.Count, sqlSw.ElapsedMilliseconds, forecastSw.ElapsedMilliseconds, telemetry?.Endpoint ?? "none", telemetry?.RequestId ?? "none");
 
         return trendResponse;
     }

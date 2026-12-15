@@ -4,7 +4,9 @@ using RMS.Application.Forecasting;
 using RMS.Contract.Services.Oracle;
 using RMS.Domain.Entities.Oracle;
 using RMS.Domain.Entities.Oracle.CardTransaction;
+using RMS.Domain.Observability;
 using RMS.Domain.Repositories.Oracle;
+using System.Diagnostics;
 
 namespace RMS.Application.Services.Oracle
 {
@@ -51,6 +53,8 @@ namespace RMS.Application.Services.Oracle
 
         private async Task<List<TrendPoint>> ComputeTrendWithForecastAsync(DashboardFilterRequest filter, CancellationToken ct = default)
         {
+            var telemetry = RequestTelemetryContext.Current;
+            var sqlSw = Stopwatch.StartNew();
             var endDate = filter.DateTo ?? DateTime.Today;
             var historyStart = new DateTime(endDate.Year, endDate.Month, 1).AddMonths(-24);
             var historyEndMonth = new DateTime(endDate.Year, endDate.Month, 1);
@@ -136,15 +140,18 @@ namespace RMS.Application.Services.Oracle
                 trend = await _repo.GetTrendAsync(filter, ct);
                 historyTrend = trend;
             }
+            sqlSw.Stop();
 
             // 2. Proqnoz yalnız aylıq rejimdə və ən azı 2 nöqtə varsa hesablanır
             if (filter.DateGrouping != DateGrouping.Monthly || trend.Count < 2)
             {
                 _logger.LogInformation(
-                    "GrowthRate forecast atlandı: DateGrouping={G}, TrendCount={C}",
-                    filter.DateGrouping, trend.Count);
+                    "GrowthRate forecast atlandı: DateGrouping={G}, TrendCount={C}, SqlFetchMs={SqlMs}, Endpoint={Endpoint}, RequestId={RequestId}",
+                    filter.DateGrouping, trend.Count, sqlSw.ElapsedMilliseconds, telemetry?.Endpoint ?? "none", telemetry?.RequestId ?? "none");
                 return trend;
             }
+
+            var forecastSw = Stopwatch.StartNew();
 
             var realHistory = historyTrend.Where(t => !t.IsForecast).ToList();
             if (realHistory.Count < 2)
@@ -183,9 +190,10 @@ namespace RMS.Application.Services.Oracle
                 });
             }
 
+            forecastSw.Stop();
             _logger.LogInformation(
-                "GrowthRate forecast əlavə edildi: EndDate={D}, ForecastCount={C}",
-                endDate, amountForecasts.Count);
+                "GrowthRate forecast əlavə edildi: EndDate={D}, ForecastCount={C}, SqlFetchMs={SqlMs}, ForecastMs={ForecastMs}, Endpoint={Endpoint}, RequestId={RequestId}",
+                endDate, amountForecasts.Count, sqlSw.ElapsedMilliseconds, forecastSw.ElapsedMilliseconds, telemetry?.Endpoint ?? "none", telemetry?.RequestId ?? "none");
 
             return trend;
         }
@@ -215,6 +223,9 @@ namespace RMS.Application.Services.Oracle
 
         private async Task<DashboardResponse> ComputeFullDashboardAsync(DashboardFilterRequest filter, CancellationToken ct = default)
         {
+            var telemetry = RequestTelemetryContext.Current;
+            var sw = Stopwatch.StartNew();
+
             var kpiTask   = GetKpiAsync(filter, ct);
             var trendTask = GetTrendWithForecastAsync(filter, ct);
             var prodTask  = GetBreakdownAsync(filter, BreakdownType.ProductType, ct);
@@ -223,6 +234,11 @@ namespace RMS.Application.Services.Oracle
             var cnTask    = GetBreakdownAsync(filter, BreakdownType.CashNonCash, ct);
 
             await Task.WhenAll(kpiTask, trendTask, prodTask, psTask, ptTask, cnTask);
+            sw.Stop();
+
+            _logger.LogInformation(
+                "CardDashboard ComputeFullDashboard tamamlandı: TotalMs={TotalMs}, Endpoint={Endpoint}, RequestId={RequestId}",
+                sw.ElapsedMilliseconds, telemetry?.Endpoint ?? "none", telemetry?.RequestId ?? "none");
 
             return new DashboardResponse
             {
