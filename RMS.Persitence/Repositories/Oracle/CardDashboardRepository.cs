@@ -258,7 +258,7 @@ public class CardDashboardRepository : ICardDashboardRepository
             return _cachedLookups;
 
         // Deliberate unguarded fallback after 10s lock wait to prevent one stuck request
-        // from cascading 504s across callers; bounded by CommandTimeout (75s) and MaxPoolSize (100).
+        // from cascading 504s across callers; bounded by CommandTimeout (90s) and MaxPoolSize (100).
         var acquired = await _lookupsLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
         try
         {

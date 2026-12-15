@@ -564,7 +564,7 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedCities is not null && DateTime.UtcNow < _citiesExpiry)
                 return _cachedCities;
 
-            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 90s & MaxPoolSize 100).
             var acquired = await _citiesLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
@@ -615,7 +615,7 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksExpiry)
                 return _cachedBanks;
 
-            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 90s & MaxPoolSize 100).
             var acquired = await _banksLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
@@ -679,7 +679,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
             if (_groupingSetsSupported)
             {
-                // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+                // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 90s & MaxPoolSize 100).
                 var acquired = await _columnWarmLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
                 try
                 {
@@ -816,7 +816,7 @@ namespace RMS.Persitence.Repositories.Oracle
             if (!OracleRepositoryBase.StaticCacheEnabled || !_groupingSetsSupported)
                 return false;
 
-            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 90s & MaxPoolSize 100).
             var acquired = await _columnWarmLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {

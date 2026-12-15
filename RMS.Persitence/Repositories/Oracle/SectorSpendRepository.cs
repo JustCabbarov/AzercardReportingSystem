@@ -222,7 +222,7 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedBanks is not null && DateTime.UtcNow < _banksCacheExpiry)
                 return _cachedBanks;
 
-            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 90s & MaxPoolSize 100).
             var acquired = await _banksLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {
@@ -322,7 +322,7 @@ namespace RMS.Persitence.Repositories.Oracle
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedMccGroups is not null && DateTime.UtcNow < _mccGroupsCacheExpiry)
                 return _cachedMccGroups;
 
-            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 90s & MaxPoolSize 100).
             var acquired = await _mccGroupsLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {

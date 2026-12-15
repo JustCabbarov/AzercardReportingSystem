@@ -137,7 +137,7 @@ namespace RMS.Persistence.Repositories.Cards
             if (OracleRepositoryBase.StaticCacheEnabled && _cachedFilterOptions is not null && DateTime.UtcNow < _filterOptionsCacheExpiry)
                 return _cachedFilterOptions;
 
-            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 75s & MaxPoolSize 100).
+            // Bounded 10s lock wait; on timeout falls through unguarded (bounded by CommandTimeout 90s & MaxPoolSize 100).
             var acquired = await _filterOptionsLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
             try
             {

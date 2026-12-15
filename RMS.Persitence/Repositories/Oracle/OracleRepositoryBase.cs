@@ -13,9 +13,9 @@ namespace RMS.Persitence.Repositories.Oracle
     public static class OracleConnectionFactory
     {
         public const int DefaultFetchSizeBytes = 4 * 1024 * 1024;
-        // Nginx proxy_read_timeout = 120s. Keeping CommandTimeout at 75s leaves headroom
+        // Nginx proxy_read_timeout = 120s. Keeping CommandTimeout at 90s leaves headroom
         // for lock wait (10s), transient read retry, and response serialization/compression.
-        public const int DefaultCommandTimeoutSeconds = 75;
+        public const int DefaultCommandTimeoutSeconds = 90;
         public const int SlowSqlThresholdMs = 2000;
 
         /// <summary>

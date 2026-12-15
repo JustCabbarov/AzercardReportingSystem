@@ -8,10 +8,10 @@ namespace RMS.Application.Caching;
 public sealed class InMemoryCacheService : IInMemoryCacheService
 {
     private static readonly TimeSpan DefaultTtl = TimeSpan.FromHours(20);
-    // Lock wait (10s) + factory timeout (85s) = 95s worst case < nginx proxy_read_timeout (120s),
-    // leaving a 25s safety margin for serialization and compression.
+    // Lock wait (10s) + factory timeout (95s) = 105s worst case < nginx proxy_read_timeout (120s),
+    // leaving a 15s safety margin for serialization and compression.
     private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan FactoryTimeout = TimeSpan.FromSeconds(85);
+    private static readonly TimeSpan FactoryTimeout = TimeSpan.FromSeconds(95);
 
     private readonly IMemoryCache _cache;
     private readonly ILogger<InMemoryCacheService>? _logger;
@@ -80,7 +80,7 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
             {
                 // Deliberate fallback: if the lock holder is stuck (e.g. slow/stalled DB call),
                 // proceed unguarded instead of blocking/failing subsequent callers with 504.
-                // Stampede risk is bounded by CommandTimeout (75s), FactoryTimeout (85s), and MaxPoolSize (100).
+                // Stampede risk is bounded by CommandTimeout (90s), FactoryTimeout (95s), and MaxPoolSize (100).
                 _logger?.LogWarning(
                     "InMemoryCache lock wait timed out after {TimeoutSeconds}s for key {CacheKey}; executing unguarded fallback.",
                     LockWaitTimeout.TotalSeconds,
