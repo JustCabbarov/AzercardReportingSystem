@@ -13,7 +13,7 @@ namespace RMS.Application.Services.Oracle
     public class CardDashboardService : ICardDashboardService
     {
         private static readonly TimeSpan LookupTtl = TimeSpan.FromHours(20);
-        private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
+        private static readonly TimeSpan DataTtl = TimeSpan.FromHours(20);
 
         private readonly ICardDashboardRepository _repo;
         private readonly ILogger<CardDashboardService> _logger;

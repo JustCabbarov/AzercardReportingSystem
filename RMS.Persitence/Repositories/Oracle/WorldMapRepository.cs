@@ -498,7 +498,7 @@ namespace RMS.Persitence.Repositories.Oracle
                                     cancellationToken: ct)),
                             ct)).ToList();
 
-                        var expiry = DateTime.UtcNow.AddMinutes(30);
+                        var expiry = DateTime.UtcNow.AddHours(20);
                         var grouped = rows
                             .Where(r => !string.IsNullOrWhiteSpace(r.Col_Val))
                             .GroupBy(r => r.Col_Key, StringComparer.OrdinalIgnoreCase)
@@ -600,7 +600,7 @@ namespace RMS.Persitence.Repositories.Oracle
                             cancellationToken: ct)),
                     ct)).ToList();
 
-                var expiry = DateTime.UtcNow.AddMinutes(30);
+                var expiry = DateTime.UtcNow.AddHours(20);
                 var grouped = rows
                     .Where(r => !string.IsNullOrWhiteSpace(r.Col_Val))
                     .GroupBy(r => r.Col_Key, StringComparer.OrdinalIgnoreCase)
@@ -666,14 +666,14 @@ namespace RMS.Persitence.Repositories.Oracle
                     .ToList();
 
                 if (OracleRepositoryBase.StaticCacheEnabled)
-                    _columnCache[columnName] = (list, DateTime.UtcNow.AddMinutes(30));
+                    _columnCache[columnName] = (list, DateTime.UtcNow.AddHours(20));
                 return list;
             }
             catch (OracleException ex) when (ex.Number == 904)
             {
                 var empty = new List<string>();
                 if (OracleRepositoryBase.StaticCacheEnabled)
-                    _columnCache[columnName] = (empty, DateTime.UtcNow.AddMinutes(30));
+                    _columnCache[columnName] = (empty, DateTime.UtcNow.AddHours(20));
                 return empty;
             }
         }

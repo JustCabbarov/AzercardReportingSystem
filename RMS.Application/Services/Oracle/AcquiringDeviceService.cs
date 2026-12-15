@@ -11,7 +11,7 @@ using System.Diagnostics;
 public class AcquiringDeviceService : IAcquiringDeviceService
 {
     private static readonly TimeSpan LookupTtl = TimeSpan.FromHours(20);
-    private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan DataTtl = TimeSpan.FromHours(20);
 
     private readonly IAcquiringDeviceRepository _repo;
     private readonly IInMemoryCacheService? _cache;

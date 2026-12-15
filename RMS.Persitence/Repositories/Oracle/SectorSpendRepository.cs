@@ -306,7 +306,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 if (OracleRepositoryBase.StaticCacheEnabled)
                 {
                     _cachedBanks = result;
-                    _banksCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                    _banksCacheExpiry = DateTime.UtcNow.AddHours(20);
                 }
                 return result;
             }
@@ -394,7 +394,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 if (OracleRepositoryBase.StaticCacheEnabled)
                 {
                     _cachedMccGroups = result;
-                    _mccGroupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                    _mccGroupsCacheExpiry = DateTime.UtcNow.AddHours(20);
                 }
                 return result;
             }

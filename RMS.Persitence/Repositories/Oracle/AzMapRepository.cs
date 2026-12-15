@@ -594,7 +594,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 if (OracleRepositoryBase.StaticCacheEnabled)
                 {
                     _cachedCities = list;
-                    _citiesExpiry = DateTime.UtcNow.AddMinutes(30);
+                    _citiesExpiry = DateTime.UtcNow.AddHours(20);
                 }
                 return list;
             }
@@ -639,7 +639,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 if (OracleRepositoryBase.StaticCacheEnabled)
                 {
                     _cachedBanks = list;
-                    _banksExpiry = DateTime.UtcNow.AddMinutes(30);
+                    _banksExpiry = DateTime.UtcNow.AddHours(20);
                 }
                 return list;
             }
@@ -756,7 +756,7 @@ namespace RMS.Persitence.Repositories.Oracle
                                     cancellationToken: ct)),
                             ct)).ToList();
 
-                        var expiry = DateTime.UtcNow.AddMinutes(30);
+                        var expiry = DateTime.UtcNow.AddHours(20);
                         var grouped = rows
                             .Where(r => !string.IsNullOrWhiteSpace(r.Col_Val))
                             .GroupBy(r => r.Col_Key, StringComparer.OrdinalIgnoreCase)
@@ -878,7 +878,7 @@ namespace RMS.Persitence.Repositories.Oracle
                             cancellationToken: ct)),
                     ct)).ToList();
 
-                var expiry = DateTime.UtcNow.AddMinutes(30);
+                var expiry = DateTime.UtcNow.AddHours(20);
                 var grouped = rows
                     .Where(r => !string.IsNullOrWhiteSpace(r.Col_Val))
                     .GroupBy(r => r.Col_Key, StringComparer.OrdinalIgnoreCase)
@@ -1108,14 +1108,14 @@ namespace RMS.Persitence.Repositories.Oracle
                         .ToList();
 
                 if (OracleRepositoryBase.StaticCacheEnabled)
-                    _columnCache[cacheKey] = (list, DateTime.UtcNow.AddMinutes(30));
+                    _columnCache[cacheKey] = (list, DateTime.UtcNow.AddHours(20));
                 return list;
             }
             catch (OracleException ex) when (ex.Number == 904)
             {
                 var empty = new List<string>();
                 if (OracleRepositoryBase.StaticCacheEnabled)
-                    _columnCache[cacheKey] = (empty, DateTime.UtcNow.AddMinutes(30));
+                    _columnCache[cacheKey] = (empty, DateTime.UtcNow.AddHours(20));
                 return empty;
             }
         }

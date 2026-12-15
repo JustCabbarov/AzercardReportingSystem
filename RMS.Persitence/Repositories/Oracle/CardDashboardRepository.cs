@@ -348,7 +348,7 @@ public class CardDashboardRepository : ICardDashboardRepository
             if (OracleRepositoryBase.StaticCacheEnabled)
             {
                 _cachedLookups = response;
-                _lookupsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                _lookupsCacheExpiry = DateTime.UtcNow.AddHours(20);
             }
             return response;
         }

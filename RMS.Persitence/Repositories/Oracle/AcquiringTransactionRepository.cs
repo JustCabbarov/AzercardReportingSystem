@@ -231,7 +231,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 if (OracleRepositoryBase.StaticCacheEnabled)
                 {
                     _cachedFilterOptions = response;
-                    _filterOptionsCacheExpiry = DateTime.UtcNow.AddMinutes(30);
+                    _filterOptionsCacheExpiry = DateTime.UtcNow.AddHours(20);
                 }
                 return response;
             }

@@ -8,7 +8,7 @@ namespace RMS.Application.Services.Oracle
 {
     public class CardActivityService : ICardActivityService
     {
-        private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
+        private static readonly TimeSpan DataTtl = TimeSpan.FromHours(20);
         private readonly ICardActivityRepository _repo;
         private readonly IInMemoryCacheService? _cache;
 

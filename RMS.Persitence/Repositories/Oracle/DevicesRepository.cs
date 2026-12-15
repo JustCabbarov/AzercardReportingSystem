@@ -131,7 +131,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 if (OracleRepositoryBase.StaticCacheEnabled)
                 {
                     _cachedAllFilters = result;
-                    _allFiltersExpiry = DateTime.UtcNow.AddMinutes(30);
+                    _allFiltersExpiry = DateTime.UtcNow.AddHours(20);
                 }
                 return result;
             }
@@ -175,7 +175,7 @@ namespace RMS.Persitence.Repositories.Oracle
                         cancellationToken: ct)),
                     ct)).ToList();
                 if (OracleRepositoryBase.StaticCacheEnabled)
-                    _filterCache[col] = (DateTime.UtcNow.AddMinutes(30), list);
+                    _filterCache[col] = (DateTime.UtcNow.AddHours(20), list);
                 return list;
             }
             finally

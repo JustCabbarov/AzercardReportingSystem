@@ -7,7 +7,7 @@ namespace RMS.Application.Services.Oracle
 {
     public class AlertService : IAlertService
     {
-        private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
+        private static readonly TimeSpan DataTtl = TimeSpan.FromHours(20);
         private readonly IAlertRepository _repo;
         private readonly IInMemoryCacheService? _cache;
 

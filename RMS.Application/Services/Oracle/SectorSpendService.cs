@@ -9,7 +9,7 @@ namespace RMS.Application.Services.Oracle
     public class SectorSpendService : ISectorSpendService
     {
         private static readonly TimeSpan LookupTtl = TimeSpan.FromHours(20);
-        private static readonly TimeSpan DataTtl = TimeSpan.FromMinutes(30);
+        private static readonly TimeSpan DataTtl = TimeSpan.FromHours(20);
         private readonly ISectorSpendRepository _repo;
         private readonly IInMemoryCacheService? _cache;
 
