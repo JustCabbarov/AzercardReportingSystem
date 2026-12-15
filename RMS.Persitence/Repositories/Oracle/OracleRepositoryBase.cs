@@ -10,9 +10,21 @@ namespace RMS.Persitence.Repositories.Oracle
     public static class OracleConnectionFactory
     {
         public const int DefaultFetchSizeBytes = 4 * 1024 * 1024;
-        public const int DefaultCommandTimeoutSeconds = 120;
+        // Nginx proxy_read_timeout = 120s. Keeping CommandTimeout at 75s leaves headroom
+        // for lock wait (10s), transient read retry, and response serialization/compression.
+        public const int DefaultCommandTimeoutSeconds = 75;
 
         private static readonly ConcurrentDictionary<string, string> _normalizedCache = new(StringComparer.Ordinal);
+
+        static OracleConnectionFactory()
+        {
+            // TcpConnectTimeout bounds initial TCP handshake; DisableOOB prevents firewalls
+            // from dropping out-of-band break packets during CommandTimeout cancellation.
+            // Note: ODP.NET 23.26.100 has no SqlNetRecvTimeout C# property; RECV_TIMEOUT
+            // must be configured via TNS descriptor in server .env / sqlnet.ora.
+            OracleConfiguration.TcpConnectTimeout = 15;
+            OracleConfiguration.DisableOOB = true;
+        }
 
         public static string NormalizeConnectionString(string raw)
         {
@@ -25,11 +37,15 @@ namespace RMS.Persitence.Repositories.Oracle
                 {
                     var csb = new OracleConnectionStringBuilder(connStr);
                     if (!ContainsKey(connStr, "Pooling")) csb.Pooling = true;
-                    if (!ContainsKey(connStr, "Min Pool Size")) csb.MinPoolSize = 5;
+                    // MinPoolSize=0 avoids retaining overnight idle sockets that firewalls silently drop.
+                    if (!ContainsKey(connStr, "Min Pool Size")) csb.MinPoolSize = 0;
                     if (!ContainsKey(connStr, "Max Pool Size")) csb.MaxPoolSize = 100;
                     if (!ContainsKey(connStr, "Incr Pool Size")) csb.IncrPoolSize = 5;
                     if (!ContainsKey(connStr, "Decr Pool Size")) csb.DecrPoolSize = 2;
-                    if (!ContainsKey(connStr, "Connection Timeout")) csb.ConnectionTimeout = 30;
+                    if (!ContainsKey(connStr, "Connection Timeout")) csb.ConnectionTimeout = 20;
+                    // ConnectionLifeTime + ValidateConnection discard aged/dead sockets at checkout (~1-5ms ping trade-off).
+                    if (!ContainsKey(connStr, "Connection Lifetime")) csb.ConnectionLifeTime = 300;
+                    if (!ContainsKey(connStr, "Validate Connection")) csb.ValidateConnection = true;
                     if (!ContainsKey(connStr, "Statement Cache Size")) csb.StatementCacheSize = 50;
                     if (!ContainsKey(connStr, "Self Tuning")) csb.SelfTuning = true;
                     return csb.ConnectionString;
@@ -46,9 +62,48 @@ namespace RMS.Persitence.Repositories.Oracle
             var conn = new OracleConnection(NormalizeConnectionString(rawConnectionString))
             {
                 FetchSize = DefaultFetchSizeBytes,
-                CommandTimeout = DefaultCommandTimeoutSeconds
+                CommandTimeout = DefaultCommandTimeoutSeconds,
+                KeepAlive = true,
+                KeepAliveTime = 60,
+                KeepAliveInterval = 10
             };
             return conn;
+        }
+
+        public static bool IsTransientConnectionError(OracleException ex) =>
+            ex.Number is 12537 or 12570 or 3113 or 3114 or 3135;
+
+        /// <summary>
+        /// Executes a READ-ONLY (SELECT) Oracle operation with one pool-clearing retry
+        /// on transient connection drops (ORA-12537, ORA-12570, ORA-03113, ORA-03114, ORA-03135).
+        /// NEVER use for write/DML operations.
+        /// </summary>
+        public static async Task<T> ExecuteReadWithRetryAsync<T>(
+            string rawConnectionString,
+            Func<OracleConnection, Task<T>> readAction,
+            CancellationToken ct = default)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                using var conn = Create(rawConnectionString);
+                try
+                {
+                    return await readAction(conn);
+                }
+                catch (OracleException ex) when (attempt == 0 && IsTransientConnectionError(ex) && !ct.IsCancellationRequested)
+                {
+                    try
+                    {
+                        OracleConnection.ClearPool(conn);
+                    }
+                    catch
+                    {
+                        // Ignore pool-clear errors and proceed with single retry on fresh connection.
+                    }
+                }
+            }
+
+            throw new InvalidOperationException("Unreachable retry state.");
         }
 
         private static bool ContainsKey(string connStr, string key) =>
@@ -73,6 +128,11 @@ namespace RMS.Persitence.Repositories.Oracle
 
         protected OracleConnection CreateOracleConnection() =>
             OracleConnectionFactory.Create(_connectionString);
+
+        protected Task<T> ExecuteReadWithRetryAsync<T>(
+            Func<OracleConnection, Task<T>> readAction,
+            CancellationToken ct = default) =>
+            OracleConnectionFactory.ExecuteReadWithRetryAsync(_connectionString, readAction, ct);
 
         public static void ClearAllStaticCaches()
         {
@@ -104,22 +164,23 @@ namespace RMS.Persitence.Repositories.Oracle
             dynParam.Add("Offset", (pageReq.Page - 1) * pageReq.PageSize);
             dynParam.Add("PageSize", pageReq.PageSize);
 
-            using var countConn = CreateOracleConnection();
-            using var pageConn = CreateOracleConnection();
+            var countTask = ExecuteReadWithRetryAsync(
+                conn => conn.ExecuteScalarAsync<int>(
+                    new CommandDefinition(
+                        countSql,
+                        param,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
 
-            var countTask = countConn.ExecuteScalarAsync<int>(
-                new CommandDefinition(
-                    countSql,
-                    param,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct));
-
-            var itemsTask = pageConn.QueryAsync<T>(
-                new CommandDefinition(
-                    pagedSql,
-                    dynParam,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct));
+            var itemsTask = ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<T>(
+                    new CommandDefinition(
+                        pagedSql,
+                        dynParam,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
 
             await Task.WhenAll(countTask, itemsTask);
 

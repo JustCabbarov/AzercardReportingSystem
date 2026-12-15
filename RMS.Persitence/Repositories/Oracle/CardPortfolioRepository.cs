@@ -81,20 +81,24 @@ namespace RMS.Persistence.Repositories.Cards
             dynParams.Add("PageSize", pageReq.PageSize);
             dynParams.Add("Offset", (pageReq.Page - 1) * pageReq.PageSize);
 
-            using var countDb = Connect();
-            using var dataDb = Connect();
-            var totalTask = countDb.ExecuteScalarAsync<int>(
-                new CommandDefinition(
-                    countSql,
-                    parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct));
-            var itemsTask = dataDb.QueryAsync<T>(
-                new CommandDefinition(
-                    dataSql,
-                    dynParams,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct));
+            var totalTask = OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                countDb => countDb.ExecuteScalarAsync<int>(
+                    new CommandDefinition(
+                        countSql,
+                        parameters,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
+            var itemsTask = OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                dataDb => dataDb.QueryAsync<T>(
+                    new CommandDefinition(
+                        dataSql,
+                        dynParams,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
 
             await Task.WhenAll(totalTask, itemsTask);
 
@@ -218,11 +222,13 @@ namespace RMS.Persistence.Repositories.Cards
                     ORDER BY col_key, col_val
                     """;
 
-                using var db = Connect();
-                var rows = (await db.QueryAsync<CardFilterOptionRow>(new CommandDefinition(
-                    sql,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct))).ToList();
+                var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                    _connStr,
+                    db => db.QueryAsync<CardFilterOptionRow>(new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                    ct)).ToList();
 
                 List<string> Pick(string key) => rows
                     .Where(r => r.Col_Key == key && r.Col_Val is not null)
@@ -265,8 +271,11 @@ namespace RMS.Persistence.Repositories.Cards
         public async Task<DateTime> GetLatestReportMonthAsync()
         {
             const string sql = "SELECT MAX(report_month) FROM mv_card_portfolio";
-            using var db = Connect();
-            return await db.ExecuteScalarAsync<DateTime>(sql);
+            return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.ExecuteScalarAsync<DateTime>(new CommandDefinition(
+                    sql,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         }
 
         // ─────────────────────────────────────────────
@@ -347,8 +356,12 @@ namespace RMS.Persistence.Repositories.Cards
                     """;
             }
 
-            using var db = Connect();
-            return await db.QueryAsync<TopSchemeCardDto>(sql, filter.Parameters);
+            return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<TopSchemeCardDto>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         }
 
         // ─────────────────────────────────────────────
@@ -388,8 +401,12 @@ namespace RMS.Persistence.Repositories.Cards
                 ORDER BY label, product_type
                 """;
 
-            using var db = Connect();
-            var rows = (await db.QueryAsync<CrossTableDbItem>(sql, filter.Parameters)).ToList();
+            var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<CrossTableDbItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
 
             var colHeaders = rows
                 .Select(x => x.Product_Type ?? "")
@@ -454,8 +471,12 @@ namespace RMS.Persistence.Repositories.Cards
                 ORDER BY cnt DESC
                 """;
 
-            using var db = Connect();
-            var rows = await db.QueryAsync<PayChartDbItem>(sql, filter.Parameters);
+            var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<PayChartDbItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
 
             return new PayChartResponse
             {
@@ -520,8 +541,12 @@ namespace RMS.Persistence.Repositories.Cards
                 ORDER BY {dim}, period
                 """;
 
-            using var db = Connect();
-            var rows = await db.QueryAsync<TrendDbItem>(sql, filter.Parameters);
+            var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<TrendDbItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
 
             var series = rows
                 .GroupBy(x => x.Series_Label ?? "")
@@ -587,8 +612,12 @@ namespace RMS.Persistence.Repositories.Cards
                 ORDER BY {xDim}, cnt DESC
                 """;
 
-            using var db = Connect();
-            var rows = (await db.QueryAsync<XyChartDbItem>(sql, filter.Parameters)).ToList();
+            var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<XyChartDbItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
 
             return new XyChartResponse
             {

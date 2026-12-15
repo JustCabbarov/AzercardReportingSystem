@@ -189,13 +189,17 @@ namespace RMS.Persitence.Repositories.Oracle
                     )
                     """;
 
-                using var db = Connect();
-                await db.OpenAsync(ct);
-
-                var rows = (await db.QueryAsync<FilterOptionRow>(new CommandDefinition(
-                    sql,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct))).ToList();
+                var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                    _connStr,
+                    async db =>
+                    {
+                        await db.OpenAsync(ct);
+                        return (await db.QueryAsync<FilterOptionRow>(new CommandDefinition(
+                            sql,
+                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                            cancellationToken: ct))).ToList();
+                    },
+                    ct));
 
                 List<string> Pick(string key) => rows
                     .Where(r => r.Col_Key == key && !string.IsNullOrEmpty(r.Col_Val))
@@ -242,8 +246,11 @@ namespace RMS.Persitence.Repositories.Oracle
         public async Task<DateTime> GetLatestReportDateAsync()
         {
             const string sql = "SELECT MAX(report_date) FROM mv_acquiring_device_transaction";
-            using var db = Connect();
-            return await db.ExecuteScalarAsync<DateTime>(sql);
+            return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.ExecuteScalarAsync<DateTime>(new CommandDefinition(
+                    sql,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         }
 
         // ─────────────────────────────────────────────
@@ -271,8 +278,10 @@ namespace RMS.Persitence.Repositories.Oracle
             ORDER BY Volume DESC
             """;
 
-            using var db = Connect();
-            return (await db.QueryAsync<DeviceSummaryRow>(sql, dp)).ToList();
+            return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<DeviceSummaryRow>(new CommandDefinition(
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
         }
 
         // ─────────────────────────────────────────────
@@ -306,8 +315,10 @@ namespace RMS.Persitence.Repositories.Oracle
             ORDER BY val DESC
             """;
 
-            using var db = Connect();
-            return (await db.QueryAsync<AcqPieItem>(sql, dp)).ToList();
+            return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<AcqPieItem>(new CommandDefinition(
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
         }
 
         // ─────────────────────────────────────────────
@@ -341,8 +352,10 @@ namespace RMS.Persitence.Repositories.Oracle
             ORDER BY val DESC
             """;
 
-            using var db = Connect();
-            return (await db.QueryAsync<TransGroupItem>(sql, dp)).ToList();
+            return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<TransGroupItem>(new CommandDefinition(
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
         }
 
         // ─────────────────────────────────────────────
@@ -376,8 +389,10 @@ namespace RMS.Persitence.Repositories.Oracle
             ORDER BY val DESC
             """;
 
-            using var db = Connect();
-            return (await db.QueryAsync<PaymentSystemItem>(sql, dp)).ToList();
+            return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<PaymentSystemItem>(new CommandDefinition(
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
         }
 
         // ─────────────────────────────────────────────
@@ -415,8 +430,10 @@ namespace RMS.Persitence.Repositories.Oracle
             ORDER BY {dim}, period
             """;
 
-            using var db = Connect();
-            var rows = (await db.QueryAsync<AcqTrendDbRow>(sql, dp)).ToList();
+            var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<AcqTrendDbRow>(new CommandDefinition(
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
 
             var series = rows
                 .GroupBy(x => x.Series_Label ?? "")
@@ -513,8 +530,10 @@ namespace RMS.Persitence.Repositories.Oracle
             ORDER BY {dim}, period_month
             """;
 
-            using var db = Connect();
-            var rows = (await db.QueryAsync<AcqTrendWithHistoryDbRow>(sql, dp)).ToList();
+            var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<AcqTrendWithHistoryDbRow>(new CommandDefinition(
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
 
             var trendSeries = rows
                 .Where(x => x.Req_Cnt > 0)
@@ -606,8 +625,10 @@ namespace RMS.Persitence.Repositories.Oracle
             FETCH FIRST 20 ROWS ONLY
             """;
 
-            using var db = Connect();
-            return (await db.QueryAsync<BankItem>(sql, dp)).ToList();
+            return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<BankItem>(new CommandDefinition(
+                    sql, dp, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
         }
 
         // ─────────────────────────────────────────────

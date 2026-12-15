@@ -106,10 +106,11 @@ namespace RMS.Persitence.Repositories.Oracle
                     ORDER BY col_key, dim_value
                     """;
 
-                using var db = Connect();
-                var rows = (await db.QueryAsync<DeviceFilterRow>(new CommandDefinition(
-                    sql,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds))).ToList();
+                var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                    _connStr,
+                    db => db.QueryAsync<DeviceFilterRow>(new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
 
                 List<string> Pick(string key) => rows
                     .Where(r => r.Col_Key == key && r.Dim_Value is not null)
@@ -161,10 +162,11 @@ namespace RMS.Persitence.Repositories.Oracle
 
                 var sql = $"SELECT DISTINCT {col} AS dim_value FROM mv_devices_base WHERE {col} IS NOT NULL ORDER BY {col}";
 
-                using var db = Connect();
-                var list = (await db.QueryAsync<FilterValue>(new CommandDefinition(
-                    sql,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds))).ToList();
+                var list = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                    _connStr,
+                    db => db.QueryAsync<FilterValue>(new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
                 if (OracleRepositoryBase.StaticCacheEnabled)
                     _filterCache[col] = (DateTime.UtcNow.AddMinutes(30), list);
                 return list;
@@ -195,8 +197,12 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY total_devices DESC
                 """;
 
-            using var db = Connect();
-            return await db.QueryAsync<SummaryItem>(sql, filter.Parameters);
+            return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<SummaryItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         }
 
         // ── /api/share ───────────────────────────────────────────────
@@ -283,8 +289,12 @@ namespace RMS.Persitence.Repositories.Oracle
                 """;
             }
 
-            using var db = Connect();
-            return await db.QueryAsync<ShareItem>(sql, filter.Parameters);
+            return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<ShareItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         }
 
         // ── /api/mom-comparison ──────────────────────────────────────
@@ -307,8 +317,12 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY total_devices DESC
                 """;
 
-            using var db = Connect();
-            return await db.QueryAsync<MomItem>(sql, filter.Parameters);
+            return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<MomItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         }
 
         // ── /api/trend ───────────────────────────────────────────────
@@ -346,8 +360,12 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY {dim}, report_month
                 """;
 
-            using var db = Connect();
-            var rows = await db.QueryAsync<DeviceTrendDbRow>(sql, filter.Parameters);
+            var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<DeviceTrendDbRow>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
 
             var series = rows
                 .GroupBy(x => x.Series_Label ?? "")
@@ -453,19 +471,23 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY g.x_value, g.device_count DESC
                 """;
 
-            using var db = Connect();
-            return await db.QueryAsync<XyItem>(new CommandDefinition(
-                sql,
-                filter.Parameters,
-                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds));
+            return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<XyItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         }
 
         // ── /api/latest-month ─────────────────────────────────────────
         public async Task<DateTime> GetLatestReportMonthAsync()
         {
             var sql = "SELECT MAX(report_month) FROM mv_devices_base";
-            using var db = Connect();
-            return await db.ExecuteScalarAsync<DateTime>(sql);
+            return await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.ExecuteScalarAsync<DateTime>(new CommandDefinition(
+                    sql,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         }
 
         // ── /api/total-devices ────────────────────────────────────────
@@ -497,8 +519,12 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY total_devices DESC
                 """;
 
-            using var db = Connect();
-            var items = (await db.QueryAsync<RetailCategoryTotalItem>(sql, filter.Parameters)).ToList();
+            var items = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<RetailCategoryTotalItem>(new CommandDefinition(
+                    sql,
+                    filter.Parameters,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
 
             return new
             {

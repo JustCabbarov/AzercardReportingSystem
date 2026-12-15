@@ -59,12 +59,14 @@ namespace RMS.Persitence.Repositories.Oracle
                 GROUP BY target_bank_name
                 ORDER BY Amount DESC";
 
-            using var con1 = Connect();
-            using var con2 = Connect();
-            var catTask = con1.QueryAsync<DistributionRaw>(new CommandDefinition(
-                catSql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds));
-            var targetTask = con2.QueryAsync<DistributionRaw>(new CommandDefinition(
-                targetSql, targetBuilder.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds));
+            var catTask = OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                con1 => con1.QueryAsync<DistributionRaw>(new CommandDefinition(
+                    catSql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
+            var targetTask = OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                con2 => con2.QueryAsync<DistributionRaw>(new CommandDefinition(
+                    targetSql, targetBuilder.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
             await Task.WhenAll(catTask, targetTask);
 
             var categories = (await catTask).Select(r => new CategoryDistributionDto
@@ -120,8 +122,10 @@ namespace RMS.Persitence.Repositories.Oracle
                 GROUP BY source_bank_name
                 ORDER BY Amount DESC";
 
-            using var con = Connect();
-            var rows = await con.QueryAsync<DistributionRaw>(sql, param);
+            var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                con => con.QueryAsync<DistributionRaw>(new CommandDefinition(
+                    sql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
 
             return rows.Select(r => new BankDistributionDto
             {
@@ -157,8 +161,10 @@ namespace RMS.Persitence.Repositories.Oracle
                 GROUP BY acquiring_device_type
                 ORDER BY Amount DESC";
 
-            using var con = Connect();
-            var rows = await con.QueryAsync<DistributionRaw>(sql, param);
+            var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                con => con.QueryAsync<DistributionRaw>(new CommandDefinition(
+                    sql, param, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
 
             return rows.Select(r => new DeviceDistributionDto
             {

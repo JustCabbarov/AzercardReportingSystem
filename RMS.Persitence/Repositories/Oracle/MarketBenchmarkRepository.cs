@@ -158,9 +158,14 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY BankRank, BankName
                 """;
 
-            using var conn = CreateConnection();
-            var rows = (await conn.QueryAsync<MarketBenchmark>(
-                new CommandDefinition(allSql, filter.Parameters, cancellationToken: ct)))
+            var rows = (await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<MarketBenchmark>(
+                    new CommandDefinition(
+                        allSql,
+                        filter.Parameters,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct))
                 .ToList();
 
             return new PagedResult<MarketBenchmark>
@@ -320,9 +325,14 @@ namespace RMS.Persitence.Repositories.Oracle
                 {(dimFilter.WhereClause.Length > 0 ? dimFilter.WhereClause + " AND ROWNUM > 0" : "WHERE ROWNUM > 0")}
                 ORDER BY WM_BANK_AMOUNT DESC
                 """;
-            using var conn = CreateConnection();
-            var items = (await conn.QueryAsync<MarketBenchmark>(
-                new CommandDefinition(aggSql, allParams, cancellationToken: ct))).ToList();
+            var items = (await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<MarketBenchmark>(
+                    new CommandDefinition(
+                        aggSql,
+                        allParams,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct)).ToList();
 
             return new PagedResult<MarketBenchmark>
             {
@@ -375,9 +385,14 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY c.REPORT_MONTH
                 """;
 
-            using var conn = CreateConnection();
-            return await conn.QueryAsync<MarketBenchmarkTrend>(
-                new CommandDefinition(sql, new { BankName = bankName }, cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<MarketBenchmarkTrend>(
+                    new CommandDefinition(
+                        sql,
+                        new { BankName = bankName },
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
     }
 }

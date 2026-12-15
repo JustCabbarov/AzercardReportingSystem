@@ -47,11 +47,12 @@ namespace RMS.Persitence.Repositories.Oracle
             {builder.WhereClause}
             GROUP BY TRIM(TO_CHAR(is_issuing)), TRIM(TO_CHAR(is_acquiring)), acquiring_device_type";
 
-            using var con = Connect();
-            var rows = (await con.QueryAsync<SummaryRaw>(new CommandDefinition(
-                sql,
-                dp,
-                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds))).ToList();
+            var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                con => con.QueryAsync<SummaryRaw>(new CommandDefinition(
+                    sql,
+                    dp,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)))).ToList();
 
             return new SummaryTransactionResponse
             {

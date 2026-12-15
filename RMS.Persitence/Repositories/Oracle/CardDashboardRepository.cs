@@ -110,8 +110,10 @@ public class CardDashboardRepository : ICardDashboardRepository
             FROM MV_CARD_DASHBOARD
             {fb.WhereClause}";
 
-        using var con = Connection;
-        var r = await con.QuerySingleOrDefaultAsync<KpiDbRow>(sql, fb.Parameters);
+        var r = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+            _connStr,
+            con => con.QuerySingleOrDefaultAsync<KpiDbRow>(new CommandDefinition(
+                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
         if (r is null) return new();
 
         return new KpiSummaryResponse
@@ -143,8 +145,10 @@ public class CardDashboardRepository : ICardDashboardRepository
             GROUP BY {col}
             ORDER BY {col}";
 
-        using var con = Connection;
-        var rows = await con.QueryAsync<TrendDbRow>(sql, fb.Parameters);
+        var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+            _connStr,
+            con => con.QueryAsync<TrendDbRow>(new CommandDefinition(
+                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
 
         return rows.Select(r =>
         {
@@ -207,8 +211,10 @@ public class CardDashboardRepository : ICardDashboardRepository
             GROUP BY {categoryCol}
             ORDER BY TotalAmount DESC";
 
-        using var con = Connection;
-        var rows = await con.QueryAsync<BreakdownDbRow>(sql, fb.Parameters);
+        var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+            _connStr,
+            con => con.QueryAsync<BreakdownDbRow>(new CommandDefinition(
+                sql, fb.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds)));
 
         return new BreakdownResponse
         {
@@ -310,11 +316,13 @@ public class CardDashboardRepository : ICardDashboardRepository
                 ORDER BY col_key, col_val
                 """;
 
-            using var con = Connection;
-            var rows = (await con.QueryAsync<FilterLookupRow>(new CommandDefinition(
-                sql,
-                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                cancellationToken: ct))).ToList();
+            var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                con => con.QueryAsync<FilterLookupRow>(new CommandDefinition(
+                    sql,
+                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                    cancellationToken: ct)),
+                ct)).ToList();
 
             List<string> Pick(string key) => rows
                 .Where(r => r.Col_Key == key && r.Col_Val is not null)

@@ -33,27 +33,41 @@ namespace RMS.Persitence.Repositories.Oracle
         public async Task<IEnumerable<AlertSignal>> GetAllAsync(CancellationToken ct = default)
         {
             var sql = SelectColumns + " ORDER BY REPORT_MONTH DESC, BANK_NAME";
-            using var conn = CreateConnection();
-            return await conn.QueryAsync<AlertSignal>(
-                new CommandDefinition(sql, cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<AlertSignal>(
+                    new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
 
         public async Task<IEnumerable<AlertSignal>> GetByBankAsync(
             string bankName, CancellationToken ct = default)
         {
             var sql = SelectColumns + " WHERE BANK_NAME = :BankName ORDER BY REPORT_MONTH DESC, MCC_GROUP";
-            using var conn = CreateConnection();
-            return await conn.QueryAsync<AlertSignal>(
-                new CommandDefinition(sql, new { BankName = bankName }, cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<AlertSignal>(
+                    new CommandDefinition(
+                        sql,
+                        new { BankName = bankName },
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
 
         public async Task<IEnumerable<AlertSignal>> GetByMonthAsync(
             DateTime month, CancellationToken ct = default)
         {
             var sql = SelectColumns + " WHERE REPORT_MONTH = TRUNC(:Month,'MM') ORDER BY BANK_NAME, MCC_GROUP";
-            using var conn = CreateConnection();
-            return await conn.QueryAsync<AlertSignal>(
-                new CommandDefinition(sql, new { Month = month.Date }, cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<AlertSignal>(
+                    new CommandDefinition(
+                        sql,
+                        new { Month = month.Date },
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
 
         /// <summary>
@@ -74,11 +88,14 @@ namespace RMS.Persitence.Repositories.Oracle
 
             sql += " ORDER BY REPORT_MONTH DESC, BANK_NAME";
 
-            using var conn = CreateConnection();
-            return await conn.QueryAsync<AlertSignal>(
-                new CommandDefinition(sql,
-                    string.IsNullOrWhiteSpace(bankName) ? null : new { BankName = bankName },
-                    cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<AlertSignal>(
+                    new CommandDefinition(
+                        sql,
+                        string.IsNullOrWhiteSpace(bankName) ? null : new { BankName = bankName },
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
 
         /// <summary>
@@ -103,11 +120,14 @@ namespace RMS.Persitence.Repositories.Oracle
              ORDER BY REPORT_MONTH DESC
             """;
 
-            using var conn = CreateConnection();
-            return await conn.QueryAsync<AlertSignal>(
-                new CommandDefinition(sql,
-                    new { MinPct = minPct, MaxPct = maxPct },
-                    cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<AlertSignal>(
+                    new CommandDefinition(
+                        sql,
+                        new { MinPct = minPct, MaxPct = maxPct },
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
     }
 }

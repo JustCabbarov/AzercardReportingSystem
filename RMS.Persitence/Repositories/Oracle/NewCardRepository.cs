@@ -136,9 +136,14 @@ namespace RMS.Persistence.Repositories.Oracle
     ORDER BY FIRST_MONTH
     """;
 
-            using var conn = CreateConnection();
-            return await conn.QueryAsync<NewCardActivation>(
-                new CommandDefinition(sql, new { BankName = bankName }, cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<NewCardActivation>(
+                    new CommandDefinition(
+                        sql,
+                        new { BankName = bankName },
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
     }
 }

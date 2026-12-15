@@ -394,13 +394,14 @@ namespace RMS.Persitence.Repositories.Oracle
                     ORDER BY am.TOTAL_AMOUNT DESC
                     """;
 
-                using var aggConn = CreateOracleConnection();
-                var allItems = (await aggConn.QueryAsync<AzMapTransaction>(
-                    new CommandDefinition(
-                        aggSql,
-                        allParams,
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                        cancellationToken: ct))).ToList();
+                var allItems = (await ExecuteReadWithRetryAsync(
+                    aggConn => aggConn.QueryAsync<AzMapTransaction>(
+                        new CommandDefinition(
+                            aggSql,
+                            allParams,
+                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                            cancellationToken: ct)),
+                    ct)).ToList();
 
                 return new PagedResult<AzMapTransaction>
                 {
@@ -453,22 +454,23 @@ namespace RMS.Persitence.Repositories.Oracle
             dynParam.Add("Offset", (pageReq.Page - 1) * pageReq.PageSize);
             dynParam.Add("PageSize", pageReq.PageSize);
 
-            using var countConn = CreateOracleConnection();
-            using var pageConn = CreateOracleConnection();
+            var countTask = ExecuteReadWithRetryAsync(
+                countConn => countConn.ExecuteScalarAsync<int>(
+                    new CommandDefinition(
+                        countSql,
+                        filter.Parameters,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
 
-            var countTask = countConn.ExecuteScalarAsync<int>(
-                new CommandDefinition(
-                    countSql,
-                    filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct));
-
-            var itemsTask = pageConn.QueryAsync<AzMapTransaction>(
-                new CommandDefinition(
-                    pagedSql,
-                    dynParam,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct));
+            var itemsTask = ExecuteReadWithRetryAsync(
+                pageConn => pageConn.QueryAsync<AzMapTransaction>(
+                    new CommandDefinition(
+                        pagedSql,
+                        dynParam,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
 
             await Task.WhenAll(countTask, itemsTask);
 
@@ -546,13 +548,14 @@ namespace RMS.Persitence.Repositories.Oracle
                 FROM city_agg ca
                 """;
 
-            using var conn = CreateOracleConnection();
-            return await conn.QueryAsync<AzMapTransaction>(
-                new CommandDefinition(
-                    sql,
-                    allParams,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<AzMapTransaction>(
+                    new CommandDefinition(
+                        sql,
+                        allParams,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
 
         public async Task<IEnumerable<string>> GetDistinctCitiesAsync(
@@ -572,12 +575,13 @@ namespace RMS.Persitence.Repositories.Oracle
                     FROM pg_mv_req4_az_map
                     WHERE COALESCE(SOURCE_CITY_CLEAN, SOURCE_CITY) IS NOT NULL
                     """;
-                using var conn = CreateOracleConnection();
-                var rawCities = await conn.QueryAsync<string>(
-                    new CommandDefinition(
-                        sql,
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                        cancellationToken: ct));
+                var rawCities = await ExecuteReadWithRetryAsync(
+                    conn => conn.QueryAsync<string>(
+                        new CommandDefinition(
+                            sql,
+                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                            cancellationToken: ct)),
+                    ct);
 
                 var list = rawCities
                     .Select(NormalizeCity)
@@ -621,12 +625,13 @@ namespace RMS.Persitence.Repositories.Oracle
                     WHERE BANK_NAME IS NOT NULL
                     ORDER BY BANK_NAME
                     """;
-                using var conn = CreateOracleConnection();
-                var list = (await conn.QueryAsync<string>(
-                    new CommandDefinition(
-                        sql,
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                        cancellationToken: ct))).ToList();
+                var list = (await ExecuteReadWithRetryAsync(
+                    conn => conn.QueryAsync<string>(
+                        new CommandDefinition(
+                            sql,
+                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                            cancellationToken: ct)),
+                    ct)).ToList();
 
                 if (OracleRepositoryBase.StaticCacheEnabled)
                 {
@@ -738,12 +743,13 @@ namespace RMS.Persitence.Repositories.Oracle
                             ORDER BY Col_Key, Col_Val
                             """;
 
-                        using var conn = CreateOracleConnection();
-                        var rows = (await conn.QueryAsync<DistinctColRow>(
-                            new CommandDefinition(
-                                sql,
-                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                                cancellationToken: ct))).ToList();
+                        var rows = (await ExecuteReadWithRetryAsync(
+                            conn => conn.QueryAsync<DistinctColRow>(
+                                new CommandDefinition(
+                                    sql,
+                                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                    cancellationToken: ct)),
+                            ct)).ToList();
 
                         var expiry = DateTime.UtcNow.AddMinutes(30);
                         var grouped = rows
@@ -857,12 +863,13 @@ namespace RMS.Persitence.Repositories.Oracle
                     )
                     """;
 
-                using var conn = CreateOracleConnection();
-                var rows = (await conn.QueryAsync<DistinctColRow>(
-                    new CommandDefinition(
-                        sql,
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                        cancellationToken: ct))).ToList();
+                var rows = (await ExecuteReadWithRetryAsync(
+                    conn => conn.QueryAsync<DistinctColRow>(
+                        new CommandDefinition(
+                            sql,
+                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                            cancellationToken: ct)),
+                    ct)).ToList();
 
                 var expiry = DateTime.UtcNow.AddMinutes(30);
                 var grouped = rows
@@ -1073,12 +1080,13 @@ namespace RMS.Persitence.Repositories.Oracle
 
             try
             {
-                using var conn = CreateOracleConnection();
-                var rawValues = await conn.QueryAsync<string>(
-                    new CommandDefinition(
-                        sql,
-                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                        cancellationToken: ct));
+                var rawValues = await ExecuteReadWithRetryAsync(
+                    conn => conn.QueryAsync<string>(
+                        new CommandDefinition(
+                            sql,
+                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                            cancellationToken: ct)),
+                    ct);
 
                 var list = normalizeCity
                     ? rawValues

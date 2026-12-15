@@ -135,13 +135,14 @@ namespace RMS.Persitence.Repositories.Oracle
                     CASE WHEN TRIM(TO_CHAR(IS_ISSUING)) = '1' THEN 1 WHEN TRIM(TO_CHAR(IS_ISSUING)) = '0' THEN 0 ELSE NULL END
                 ORDER BY SUM(TOTAL_AMOUNT) DESC
                 """;
-            using var conn = CreateOracleConnection();
-            var items = (await conn.QueryAsync<SectorSpend>(
-                new CommandDefinition(
-                    aggSql,
-                    filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct))).ToList();
+            var items = (await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<SectorSpend>(
+                    new CommandDefinition(
+                        aggSql,
+                        filter.Parameters,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct)).ToList();
 
             return new PagedResult<SectorSpend>
             {
@@ -206,13 +207,14 @@ namespace RMS.Persitence.Repositories.Oracle
             ORDER BY REPORT_MONTH
             """;
 
-            using var conn = CreateOracleConnection();
-            return await conn.QueryAsync<SectorSpendTrend>(
-                new CommandDefinition(
-                    sql,
-                    filter.Parameters,
-                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                    cancellationToken: ct));
+            return await ExecuteReadWithRetryAsync(
+                conn => conn.QueryAsync<SectorSpendTrend>(
+                    new CommandDefinition(
+                        sql,
+                        filter.Parameters,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                ct);
         }
 
         public async Task<IEnumerable<(string Hash, string Name)>> GetDistinctBanksAsync(CancellationToken ct = default)
@@ -263,35 +265,40 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY Name
                 """;
 
-                using var conn = CreateOracleConnection();
                 List<(string Hash, string Name)> result;
 
                 if (_banksTableMissing)
                 {
-                    result = (await conn.QueryAsync<(string Hash, string Name)>(
-                        new CommandDefinition(
-                            fallbackSql,
-                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                            cancellationToken: ct))).ToList();
+                    result = (await ExecuteReadWithRetryAsync(
+                        conn => conn.QueryAsync<(string Hash, string Name)>(
+                            new CommandDefinition(
+                                fallbackSql,
+                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                cancellationToken: ct)),
+                        ct)).ToList();
                 }
                 else
                 {
                     try
                     {
-                        result = (await conn.QueryAsync<(string Hash, string Name)>(
-                            new CommandDefinition(
-                                sqlWithJoin,
-                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                                cancellationToken: ct))).ToList();
+                        result = (await ExecuteReadWithRetryAsync(
+                            conn => conn.QueryAsync<(string Hash, string Name)>(
+                                new CommandDefinition(
+                                    sqlWithJoin,
+                                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                    cancellationToken: ct)),
+                            ct)).ToList();
                     }
                     catch (OracleException ex) when (ex.Number == 942)
                     {
                         _banksTableMissing = true;
-                        result = (await conn.QueryAsync<(string Hash, string Name)>(
-                            new CommandDefinition(
-                                fallbackSql,
-                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                                cancellationToken: ct))).ToList();
+                        result = (await ExecuteReadWithRetryAsync(
+                            conn => conn.QueryAsync<(string Hash, string Name)>(
+                                new CommandDefinition(
+                                    fallbackSql,
+                                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                    cancellationToken: ct)),
+                            ct)).ToList();
                     }
                 }
 
@@ -344,35 +351,40 @@ namespace RMS.Persitence.Repositories.Oracle
                 ORDER BY Name
                 """;
 
-                using var conn = CreateOracleConnection();
                 List<(string Hash, string Name)> result;
 
                 if (_mccGroupsTableMissing)
                 {
-                    result = (await conn.QueryAsync<(string Hash, string Name)>(
-                        new CommandDefinition(
-                            fallbackSql,
-                            commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                            cancellationToken: ct))).ToList();
+                    result = (await ExecuteReadWithRetryAsync(
+                        conn => conn.QueryAsync<(string Hash, string Name)>(
+                            new CommandDefinition(
+                                fallbackSql,
+                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                cancellationToken: ct)),
+                        ct)).ToList();
                 }
                 else
                 {
                     try
                     {
-                        result = (await conn.QueryAsync<(string Hash, string Name)>(
-                            new CommandDefinition(
-                                sqlWithJoin,
-                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                                cancellationToken: ct))).ToList();
+                        result = (await ExecuteReadWithRetryAsync(
+                            conn => conn.QueryAsync<(string Hash, string Name)>(
+                                new CommandDefinition(
+                                    sqlWithJoin,
+                                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                    cancellationToken: ct)),
+                            ct)).ToList();
                     }
                     catch (OracleException ex) when (ex.Number == 942)
                     {
                         _mccGroupsTableMissing = true;
-                        result = (await conn.QueryAsync<(string Hash, string Name)>(
-                            new CommandDefinition(
-                                fallbackSql,
-                                commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
-                                cancellationToken: ct))).ToList();
+                        result = (await ExecuteReadWithRetryAsync(
+                            conn => conn.QueryAsync<(string Hash, string Name)>(
+                                new CommandDefinition(
+                                    fallbackSql,
+                                    commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                                    cancellationToken: ct)),
+                            ct)).ToList();
                     }
                 }
 
