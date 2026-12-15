@@ -12,6 +12,7 @@ namespace RMS.Persitence.Repositories.Oracle
         private static readonly ConcurrentDictionary<string, (List<string> Values, DateTime Expiry)> _columnCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly SemaphoreSlim _columnWarmLock = new(1, 1);
         private static volatile bool _groupingSetsSupported = true;
+        private static volatile bool _targetBankColumnSupported = true;
 
         private static readonly string[] FilterColumnsOrder =
         [
@@ -19,13 +20,15 @@ namespace RMS.Persitence.Repositories.Oracle
             "CARD_PRODUCT_TYPE_CATEGORY",
             "PAYMENT_SYSTEM",
             "CARD_ACCOUNT_CURRENCY",
+            "TARGET_BANK_NAME",
             "SOURCE_BANK_NAME",
-            "BANK_NAME",
             "ACQUIRING_DEVICE_TYPE",
             "TRANS_GROUP",
             "OPERATION_TYPE",
             "TOKEN_STATUS",
         ];
+
+        private static string EffectiveTargetBankCol => _targetBankColumnSupported ? "TARGET_BANK_NAME" : "BANK_NAME";
 
         private static readonly HashSet<string> AllowedFilterColumns = new(FilterColumnsOrder, StringComparer.OrdinalIgnoreCase);
 
@@ -35,15 +38,17 @@ namespace RMS.Persitence.Repositories.Oracle
 
         private FilterBuilder BuildFilter(WorldMapTransaction f)
         {
+            var targetBankCol = $"w.{EffectiveTargetBankCol}";
             var fb = new FilterBuilder()
-                .AddString("w.BANK_NAME = :BankName", "BankName", f.BankName)
+                .AddString($"{targetBankCol} = :BankName", "BankName", f.BankName)
+                .AddString($"{targetBankCol} = :TargetBankName", "TargetBankName", f.TargetBankName)
                 .AddString("UPPER(w.SOURCE_COUNTRY) = UPPER(:SourceCountry)", "SourceCountry", f.SourceCountry)
                 .AddString("w.SOURCE_COUNTRY_CATEGORY = :SourceCountryCategory", "SourceCountryCategory", f.SourceCountryCategory)
                 .AddString("UPPER(w.TARGET_COUNTRY) = UPPER(:TargetCountry)", "TargetCountry", f.TargetCountry)
                 .AddString("w.TARGET_COUNTRY_CATEGORY = :TargetCountryCategory", "TargetCountryCategory", f.TargetCountryCategory)
                 .AddString("w.PAYMENT_SYSTEM = :PaymentSystem", "PaymentSystem", f.PaymentSystem)
                 .AddString("w.IS_ISSUING_CATEGORY = :IsIssuingCategory", "IsIssuingCategory", f.IsIssuingCategory)
-                .AddString("w.CARD_PRODUCT_TYPE_CATEGORY = :CardProductTypeCategory", "CardProductTypeCategory", f.CardProductTypeCategory)
+                .AddNormalizedString("w.CARD_PRODUCT_TYPE_CATEGORY", "CardProductTypeCategory", f.CardProductTypeCategory)
                 .AddString("w.CARD_ACCOUNT_CURRENCY = :CardAccountCurrency", "CardAccountCurrency", f.CardAccountCurrency)
                 .AddString("w.SOURCE_BANK_NAME = :SourceBankName", "SourceBankName", f.SourceBankName)
                 .AddString("w.ACQUIRING_DEVICE_TYPE = :AcquiringDeviceType", "AcquiringDeviceType", f.AcquiringDeviceType)
@@ -77,12 +82,42 @@ namespace RMS.Persitence.Repositories.Oracle
             )
             """;
 
-        public async Task<PagedResult<WorldMapTransaction>> FilterAsync(
+        private sealed class WorldMapAggSummaryRow
+        {
+            public int Cnt { get; set; }
+            public decimal TotalAmt { get; set; }
+            public long TotalOps { get; set; }
+        }
+
+        public async Task<WorldMapFilterResult> FilterAsync(
             WorldMapTransaction f,
             PageRequest? pageReq = null,
             CancellationToken ct = default)
         {
+            try
+            {
+                return await FilterInternalAsync(f, pageReq, ct);
+            }
+            catch (OracleException ex) when (
+                ex.Number == 904 &&
+                _targetBankColumnSupported &&
+                ex.Message.Contains("TARGET_BANK_NAME", StringComparison.OrdinalIgnoreCase))
+            {
+                _targetBankColumnSupported = false;
+                OracleConnectionFactory.TelemetryLogger?.Invoke(
+                    true,
+                    "pg_mv_req5_world_map.TARGET_BANK_NAME tapılmadı; Server_Patch_Dashboard_Fixes.sql tətbiq edilənə qədər BANK_NAME fallback-a keçilir.");
+                return await FilterInternalAsync(f, pageReq, ct);
+            }
+        }
+
+        private async Task<WorldMapFilterResult> FilterInternalAsync(
+            WorldMapTransaction f,
+            PageRequest? pageReq,
+            CancellationToken ct)
+        {
             var filter = BuildFilter(f);
+            var targetBankExpr = $"w.{EffectiveTargetBankCol}";
 
             if (pageReq is not null)
             {
@@ -90,7 +125,7 @@ namespace RMS.Persitence.Repositories.Oracle
                     WITH agg_w AS (
                         SELECT
                             w.REPORT_MONTH                                                                                      AS ReportMonth,
-                            w.BANK_NAME                                                                                         AS BankName,
+                            {targetBankExpr}                                                                                    AS BankName,
                             INITCAP(w.SOURCE_COUNTRY)                                                                           AS SourceCountry,
                             w.SOURCE_COUNTRY_CATEGORY                                                                           AS SourceCountryCategory,
                             INITCAP(w.TARGET_COUNTRY)                                                                           AS TargetCountry,
@@ -104,7 +139,7 @@ namespace RMS.Persitence.Repositories.Oracle
                         {filter.WhereClause}
                         GROUP BY
                             w.REPORT_MONTH,
-                            w.BANK_NAME,
+                            {targetBankExpr},
                             INITCAP(w.SOURCE_COUNTRY),
                             w.SOURCE_COUNTRY_CATEGORY,
                             INITCAP(w.TARGET_COUNTRY),
@@ -115,7 +150,14 @@ namespace RMS.Persitence.Repositories.Oracle
                     )
                     """;
 
-                var countSql = $"{aggCte} SELECT COUNT(*) FROM agg_w";
+                var countSql = $"""
+                    {aggCte}
+                    SELECT
+                        COUNT(*)                  AS Cnt,
+                        NVL(SUM(TotalAmount), 0)  AS TotalAmt,
+                        NVL(SUM(TotalCount), 0)   AS TotalOps
+                    FROM agg_w
+                    """;
                 var pagedSql = $"""
                     {aggCte},
                     paged_w AS (
@@ -127,6 +169,7 @@ namespace RMS.Persitence.Repositories.Oracle
                     SELECT
                         pw.ReportMonth,
                         pw.BankName,
+                        pw.BankName  AS TargetBankName,
                         pw.SourceCountry,
                         pw.SourceCountryCategory,
                         pw.TargetCountry,
@@ -150,8 +193,8 @@ namespace RMS.Persitence.Repositories.Oracle
                 dynParam.Add("Offset", (pageReq.Page - 1) * pageReq.PageSize);
                 dynParam.Add("PageSize", pageReq.PageSize);
 
-                var countTask = ExecuteReadWithRetryAsync(
-                    countConn => countConn.ExecuteScalarAsync<int>(
+                var summaryTask = ExecuteReadWithRetryAsync(
+                    countConn => countConn.QuerySingleAsync<WorldMapAggSummaryRow>(
                         new CommandDefinition(
                             countSql,
                             filter.Parameters,
@@ -168,14 +211,21 @@ namespace RMS.Persitence.Repositories.Oracle
                             cancellationToken: ct)),
                     ct);
 
-                await Task.WhenAll(countTask, itemsTask);
+                await Task.WhenAll(summaryTask, itemsTask);
+                var summary = await summaryTask;
+                var average = summary.TotalOps > 0
+                    ? Math.Round(summary.TotalAmt / summary.TotalOps, 2)
+                    : 0m;
 
-                return new PagedResult<WorldMapTransaction>
+                return new WorldMapFilterResult
                 {
                     Items = await itemsTask,
-                    TotalCount = await countTask,
+                    TotalCount = summary.Cnt,
                     Page = pageReq.Page,
-                    PageSize = pageReq.PageSize
+                    PageSize = pageReq.PageSize,
+                    TotalAmount = summary.TotalAmt,
+                    TotalOperations = summary.TotalOps,
+                    AverageAmount = average
                 };
             }
 
@@ -184,7 +234,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 WITH agg_w AS (
                     SELECT
                         MAX(w.REPORT_MONTH)       AS ReportMonth,
-                        w.BANK_NAME               AS BankName,
+                        {targetBankExpr}          AS BankName,
                         INITCAP(w.SOURCE_COUNTRY) AS SourceCountry,
                         w.SOURCE_COUNTRY_CATEGORY AS SourceCountryCategory,
                         INITCAP(w.TARGET_COUNTRY) AS TargetCountry,
@@ -195,7 +245,7 @@ namespace RMS.Persitence.Repositories.Oracle
                     FROM pg_mv_req5_world_map w
                     {filter.WhereClause}
                     GROUP BY
-                        w.BANK_NAME,
+                        {targetBankExpr},
                         INITCAP(w.SOURCE_COUNTRY),
                         w.SOURCE_COUNTRY_CATEGORY,
                         INITCAP(w.TARGET_COUNTRY),
@@ -206,6 +256,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 SELECT
                     aw.ReportMonth,
                     aw.BankName,
+                    aw.BankName  AS TargetBankName,
                     aw.SourceCountry,
                     aw.SourceCountryCategory,
                     aw.TargetCountry,
@@ -231,12 +282,21 @@ namespace RMS.Persitence.Repositories.Oracle
                         cancellationToken: ct)),
                 ct)).ToList();
 
-            return new PagedResult<WorldMapTransaction>
+            var totalAmount = items.Sum(x => x.TotalAmount);
+            var totalOperations = items.Sum(x => x.TotalCount);
+            var averageAmount = totalOperations > 0
+                ? Math.Round(totalAmount / totalOperations, 2)
+                : 0m;
+
+            return new WorldMapFilterResult
             {
                 Items = items,
                 TotalCount = items.Count,
                 Page = 1,
-                PageSize = items.Count > 0 ? items.Count : 1
+                PageSize = items.Count > 0 ? items.Count : 1,
+                TotalAmount = totalAmount,
+                TotalOperations = totalOperations,
+                AverageAmount = averageAmount
             };
         }
 
@@ -340,7 +400,7 @@ namespace RMS.Persitence.Repositories.Oracle
         public Task<IEnumerable<WorldMapTransaction>> GetByBankAsync(
             string bankName, CancellationToken ct = default)
             => QueryAggregatedAsync(
-                "w.BANK_NAME = :BankName",
+                $"w.{EffectiveTargetBankCol} = :BankName",
                 new { BankName = bankName },
                 ct);
 
@@ -375,7 +435,7 @@ namespace RMS.Persitence.Repositories.Oracle
         public Task<IEnumerable<WorldMapTransaction>> GetByBankAndMonthAsync(
             string bankName, DateTime month, CancellationToken ct = default)
             => QueryAggregatedAsync(
-                "w.BANK_NAME = :BankName AND w.REPORT_MONTH = :Month",
+                $"w.{EffectiveTargetBankCol} = :BankName AND w.REPORT_MONTH = :Month",
                 new { BankName = bankName, Month = new DateTime(month.Year, month.Month, 1) },
                 ct);
 
@@ -426,8 +486,8 @@ namespace RMS.Persitence.Repositories.Oracle
                                     CARD_PRODUCT_TYPE_CATEGORY,
                                     PAYMENT_SYSTEM,
                                     CARD_ACCOUNT_CURRENCY,
+                                    TARGET_BANK_NAME,
                                     SOURCE_BANK_NAME,
-                                    BANK_NAME,
                                     ACQUIRING_DEVICE_TYPE,
                                     TRANS_GROUP,
                                     OPERATION_TYPE,
@@ -438,8 +498,8 @@ namespace RMS.Persitence.Repositories.Oracle
                                     CARD_PRODUCT_TYPE_CATEGORY,
                                     PAYMENT_SYSTEM,
                                     CARD_ACCOUNT_CURRENCY,
+                                    TARGET_BANK_NAME,
                                     SOURCE_BANK_NAME,
-                                    BANK_NAME,
                                     ACQUIRING_DEVICE_TYPE,
                                     TRANS_GROUP,
                                     OPERATION_TYPE,
@@ -453,8 +513,8 @@ namespace RMS.Persitence.Repositories.Oracle
                                         WHEN GROUPING(CARD_PRODUCT_TYPE_CATEGORY) = 0 THEN 'CARD_PRODUCT_TYPE_CATEGORY'
                                         WHEN GROUPING(PAYMENT_SYSTEM) = 0             THEN 'PAYMENT_SYSTEM'
                                         WHEN GROUPING(CARD_ACCOUNT_CURRENCY) = 0      THEN 'CARD_ACCOUNT_CURRENCY'
+                                        WHEN GROUPING(TARGET_BANK_NAME) = 0           THEN 'TARGET_BANK_NAME'
                                         WHEN GROUPING(SOURCE_BANK_NAME) = 0           THEN 'SOURCE_BANK_NAME'
-                                        WHEN GROUPING(BANK_NAME) = 0                  THEN 'BANK_NAME'
                                         WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0      THEN 'ACQUIRING_DEVICE_TYPE'
                                         WHEN GROUPING(TRANS_GROUP) = 0                THEN 'TRANS_GROUP'
                                         WHEN GROUPING(OPERATION_TYPE) = 0             THEN 'OPERATION_TYPE'
@@ -465,8 +525,8 @@ namespace RMS.Persitence.Repositories.Oracle
                                         WHEN GROUPING(CARD_PRODUCT_TYPE_CATEGORY) = 0 THEN TO_CHAR(CARD_PRODUCT_TYPE_CATEGORY)
                                         WHEN GROUPING(PAYMENT_SYSTEM) = 0             THEN TO_CHAR(PAYMENT_SYSTEM)
                                         WHEN GROUPING(CARD_ACCOUNT_CURRENCY) = 0      THEN TO_CHAR(CARD_ACCOUNT_CURRENCY)
+                                        WHEN GROUPING(TARGET_BANK_NAME) = 0           THEN TO_CHAR(TARGET_BANK_NAME)
                                         WHEN GROUPING(SOURCE_BANK_NAME) = 0           THEN TO_CHAR(SOURCE_BANK_NAME)
-                                        WHEN GROUPING(BANK_NAME) = 0                  THEN TO_CHAR(BANK_NAME)
                                         WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0      THEN TO_CHAR(ACQUIRING_DEVICE_TYPE)
                                         WHEN GROUPING(TRANS_GROUP) = 0                THEN TO_CHAR(TRANS_GROUP)
                                         WHEN GROUPING(OPERATION_TYPE) = 0             THEN TO_CHAR(OPERATION_TYPE)
@@ -478,8 +538,8 @@ namespace RMS.Persitence.Repositories.Oracle
                                     (CARD_PRODUCT_TYPE_CATEGORY),
                                     (PAYMENT_SYSTEM),
                                     (CARD_ACCOUNT_CURRENCY),
+                                    (TARGET_BANK_NAME),
                                     (SOURCE_BANK_NAME),
-                                    (BANK_NAME),
                                     (ACQUIRING_DEVICE_TYPE),
                                     (TRANS_GROUP),
                                     (OPERATION_TYPE),
@@ -558,8 +618,8 @@ namespace RMS.Persitence.Repositories.Oracle
                             WHEN GROUPING(CARD_PRODUCT_TYPE_CATEGORY) = 0 THEN 'CARD_PRODUCT_TYPE_CATEGORY'
                             WHEN GROUPING(PAYMENT_SYSTEM) = 0             THEN 'PAYMENT_SYSTEM'
                             WHEN GROUPING(CARD_ACCOUNT_CURRENCY) = 0      THEN 'CARD_ACCOUNT_CURRENCY'
+                            WHEN GROUPING(TARGET_BANK_NAME) = 0           THEN 'TARGET_BANK_NAME'
                             WHEN GROUPING(SOURCE_BANK_NAME) = 0           THEN 'SOURCE_BANK_NAME'
-                            WHEN GROUPING(BANK_NAME) = 0                  THEN 'BANK_NAME'
                             WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0      THEN 'ACQUIRING_DEVICE_TYPE'
                             WHEN GROUPING(TRANS_GROUP) = 0                THEN 'TRANS_GROUP'
                             WHEN GROUPING(OPERATION_TYPE) = 0             THEN 'OPERATION_TYPE'
@@ -570,8 +630,8 @@ namespace RMS.Persitence.Repositories.Oracle
                             WHEN GROUPING(CARD_PRODUCT_TYPE_CATEGORY) = 0 THEN TO_CHAR(CARD_PRODUCT_TYPE_CATEGORY)
                             WHEN GROUPING(PAYMENT_SYSTEM) = 0             THEN TO_CHAR(PAYMENT_SYSTEM)
                             WHEN GROUPING(CARD_ACCOUNT_CURRENCY) = 0      THEN TO_CHAR(CARD_ACCOUNT_CURRENCY)
+                            WHEN GROUPING(TARGET_BANK_NAME) = 0           THEN TO_CHAR(TARGET_BANK_NAME)
                             WHEN GROUPING(SOURCE_BANK_NAME) = 0           THEN TO_CHAR(SOURCE_BANK_NAME)
-                            WHEN GROUPING(BANK_NAME) = 0                  THEN TO_CHAR(BANK_NAME)
                             WHEN GROUPING(ACQUIRING_DEVICE_TYPE) = 0      THEN TO_CHAR(ACQUIRING_DEVICE_TYPE)
                             WHEN GROUPING(TRANS_GROUP) = 0                THEN TO_CHAR(TRANS_GROUP)
                             WHEN GROUPING(OPERATION_TYPE) = 0             THEN TO_CHAR(OPERATION_TYPE)
@@ -583,8 +643,8 @@ namespace RMS.Persitence.Repositories.Oracle
                         (CARD_PRODUCT_TYPE_CATEGORY),
                         (PAYMENT_SYSTEM),
                         (CARD_ACCOUNT_CURRENCY),
+                        (TARGET_BANK_NAME),
                         (SOURCE_BANK_NAME),
-                        (BANK_NAME),
                         (ACQUIRING_DEVICE_TYPE),
                         (TRANS_GROUP),
                         (OPERATION_TYPE),

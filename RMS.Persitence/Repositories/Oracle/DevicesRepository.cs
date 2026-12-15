@@ -187,7 +187,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         // ── /api/summary ─────────────────────────────────────────────
         public async Task<IEnumerable<SummaryItem>> GetSummaryAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default)
@@ -218,7 +218,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         // ── /api/share ───────────────────────────────────────────────
         public async Task<IEnumerable<ShareItem>> GetShareAsync(
-     DateTime dateFrom, DateTime dateTo,
+     DateTime? dateFrom, DateTime? dateTo,
      string? dimension,
      List<string>? bankNames = null,
      List<string>? regionNames = null,
@@ -313,7 +313,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         // ── /api/mom-comparison ──────────────────────────────────────
         public async Task<IEnumerable<MomItem>> GetMomComparisonAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default)
@@ -416,7 +416,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         // ── /api/xy-analysis ─────────────────────────────────────────
         public async Task<IEnumerable<XyItem>> GetXyAnalysisAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             string xDimension, string yDimension,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
@@ -516,7 +516,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         // ── /api/total-devices ────────────────────────────────────────
         public async Task<object> GetTotalDevicesAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default)

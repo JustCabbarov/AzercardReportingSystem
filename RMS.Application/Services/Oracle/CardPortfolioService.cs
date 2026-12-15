@@ -83,9 +83,7 @@ namespace RMS.Application.Services.Oracle
             var endDate = r.ToMonth ?? DateTime.Today;
             var historyStart = new DateTime(endDate.Year, endDate.Month, 1).AddMonths(-24);
 
-            var needsSeparateHistory =
-                (r.FromMonth is null && r.ToMonth is null) ||
-                (r.FromMonth is not null && r.FromMonth.Value > historyStart);
+            var needsSeparateHistory = r.FromMonth is not null && r.FromMonth.Value > historyStart;
 
             TrendChartResponse response;
             TrendChartResponse? historyResponse = null;
@@ -130,7 +128,14 @@ namespace RMS.Application.Services.Oracle
             {
                 List<TrendPoint>? historyPoints = null;
                 historyByLabel?.TryGetValue(series.Label, out historyPoints);
-                AppendGrowthRateForecast(series, endDate, historyPoints);
+                var maxActual = (historyPoints is { Count: > 0 } ? historyPoints : series.Points.Where(p => !p.IsForecast))
+                    .Select(p => p.Period)
+                    .DefaultIfEmpty(endDate)
+                    .Max();
+                var effectiveEndDate = r.ToMonth is null
+                    ? maxActual
+                    : (maxActual < endDate ? maxActual : endDate);
+                AppendGrowthRateForecast(series, effectiveEndDate, historyPoints);
             }
 
             return response;

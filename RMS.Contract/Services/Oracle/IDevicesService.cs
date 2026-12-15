@@ -1,4 +1,4 @@
-﻿using RMS.Domain.Entities.Oracle.DeviceModel;
+using RMS.Domain.Entities.Oracle.DeviceModel;
 
 namespace RMS.Contract.Services.Oracle
 {
@@ -8,13 +8,13 @@ namespace RMS.Contract.Services.Oracle
         Task<DeviceAllFilters> GetAllFiltersAsync(CancellationToken ct = default);
 
         Task<IEnumerable<SummaryItem>> GetSummaryAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default);
 
          Task<IEnumerable<ShareItem>> GetShareAsync(
-     DateTime dateFrom, DateTime dateTo,
+     DateTime? dateFrom, DateTime? dateTo,
      string? dimension,
      List<string>? bankNames,
      List<string>? regionNames,
@@ -22,7 +22,7 @@ namespace RMS.Contract.Services.Oracle
      List<string>? retailCategories,
      CancellationToken ct = default);
         Task<IEnumerable<MomItem>> GetMomComparisonAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default);
@@ -30,7 +30,7 @@ namespace RMS.Contract.Services.Oracle
         Task<DeviceTrendResponse> GetTrendAsync(DeviceTrendRequest r, CancellationToken ct = default);
 
         Task<IEnumerable<XyItem>> GetXyAnalysisAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             string xDimension, string yDimension,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
@@ -39,7 +39,7 @@ namespace RMS.Contract.Services.Oracle
         Task<DateTime> GetLatestReportMonthAsync(CancellationToken ct = default);
 
         Task<object> GetTotalDevicesAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default);

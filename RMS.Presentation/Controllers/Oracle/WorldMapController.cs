@@ -20,7 +20,7 @@ namespace RMS.Presentation.Controllers.Oracle
         /// Bütün fieldlər üzrə filter və səhifələmə ilə tranzaksiyaları qaytarır.
         /// </summary>
         [HttpGet("filter")]
-        public async Task<ActionResult<PagedResult<WorldMapTransaction>>> Filter(
+        public async Task<ActionResult<WorldMapFilterResult>> Filter(
             [FromQuery] WorldMapTransaction f,
             [FromQuery] int? page = null,
             [FromQuery] int? pageSize = null,

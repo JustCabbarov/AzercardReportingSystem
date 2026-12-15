@@ -863,7 +863,9 @@ REFRESH COMPLETE ON DEMAND
 AS
 SELECT /*+ PARALLEL(8) */
     TRUNC(t.report_date, 'MM')                                                                                      AS report_month,
-    CAST(SUBSTR(t.source_bank_name, 1, 200) AS VARCHAR2(200 CHAR))                                                  AS bank_name,
+    CAST(SUBSTR(TRIM(t.target_bank_name), 1, 200) AS VARCHAR2(200 CHAR))                                            AS bank_name,
+    CAST(SUBSTR(TRIM(t.target_bank_name), 1, 200) AS VARCHAR2(200 CHAR))                                            AS target_bank_name,
+    CAST(SUBSTR(TRIM(t.source_bank_name), 1, 200) AS VARCHAR2(200 CHAR))                                            AS source_bank_name,
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.source_country), ''), 'OTHER'), 1, 150) AS VARCHAR2(150 CHAR))               AS source_country,
     COALESCE(NULLIF(TRIM(t.source_country_category), ''), 'OTHER')                                                  AS source_country_category,
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.target_country), ''), 'Azerbaijan'), 1, 150) AS VARCHAR2(150 CHAR))          AS target_country,
@@ -880,7 +882,8 @@ FROM bi_transaction_masked t
 WHERE TRIM(TO_CHAR(t.is_issuing)) = '1'
 GROUP BY
     TRUNC(t.report_date, 'MM'),
-    CAST(SUBSTR(t.source_bank_name, 1, 200) AS VARCHAR2(200 CHAR)),
+    CAST(SUBSTR(TRIM(t.target_bank_name), 1, 200) AS VARCHAR2(200 CHAR)),
+    CAST(SUBSTR(TRIM(t.source_bank_name), 1, 200) AS VARCHAR2(200 CHAR)),
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.source_country), ''), 'OTHER'), 1, 150) AS VARCHAR2(150 CHAR)),
     COALESCE(NULLIF(TRIM(t.source_country_category), ''), 'OTHER'),
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.target_country), ''), 'Azerbaijan'), 1, 150) AS VARCHAR2(150 CHAR)),
@@ -893,6 +896,8 @@ GROUP BY
 CREATE INDEX idx_mv_req5_month   ON pg_mv_req5_world_map (report_month) NOLOGGING;
 CREATE INDEX idx_mv_req5_country ON pg_mv_req5_world_map (source_country, target_country) NOLOGGING;
 CREATE INDEX idx_mv_req5_bank    ON pg_mv_req5_world_map (bank_name, report_month) NOLOGGING;
+CREATE INDEX idx_mv_req5_tgt_bank ON pg_mv_req5_world_map (target_bank_name, report_month) NOLOGGING;
+CREATE INDEX idx_mv_req5_src_bank ON pg_mv_req5_world_map (source_bank_name, report_month) NOLOGGING;
 BEGIN DBMS_STATS.GATHER_TABLE_STATS(SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'), 'PG_MV_REQ5_WORLD_MAP', cascade => TRUE); END;
 /
 

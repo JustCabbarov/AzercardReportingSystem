@@ -20,6 +20,7 @@ namespace RMS.Contract.DTOs
         public List<string> CardProductTypeCategories { get; set; } = new();
         public List<string> PaymentSystems { get; set; } = new();
         public List<string> CardAccountCurrencies { get; set; } = new();
+        public List<string> TargetBankNames { get; set; } = new();
         public List<string> SourceBankNames { get; set; } = new();
         public List<string> AcquiringDeviceTypes { get; set; } = new();
         public List<string> TransGroups { get; set; } = new();

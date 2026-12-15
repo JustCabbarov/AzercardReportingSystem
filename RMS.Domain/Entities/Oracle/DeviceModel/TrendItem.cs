@@ -25,8 +25,8 @@ public class DeviceTrendResponse
 
 public class DeviceTrendRequest
 {
-    public DateTime DateFrom { get; set; }
-    public DateTime DateTo { get; set; }
+    public DateTime? DateFrom { get; set; }
+    public DateTime? DateTo { get; set; }
     public string? Dimension { get; set; }
     public List<string>? DimensionValues { get; set; }
     public List<string>? BankNames { get; set; }

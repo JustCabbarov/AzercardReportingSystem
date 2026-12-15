@@ -107,7 +107,8 @@ REFRESH COMPLETE ON DEMAND
 AS
 SELECT /*+ PARALLEL(8) */
     TRUNC(t.report_date, 'MM')                                                                        AS report_month,
-    CAST(SUBSTR(t.source_bank_name, 1, 200) AS VARCHAR2(200 CHAR))                                    AS bank_name,
+    CAST(SUBSTR(TRIM(t.target_bank_name), 1, 200) AS VARCHAR2(200 CHAR))                              AS bank_name,
+    CAST(SUBSTR(TRIM(t.target_bank_name), 1, 200) AS VARCHAR2(200 CHAR))                              AS target_bank_name,
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.source_country), ''), 'OTHER'), 1, 150) AS VARCHAR2(150 CHAR)) AS source_country,
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.source_country_category), ''), 'OTHER'), 1, 100) AS VARCHAR2(100 CHAR)) AS source_country_category,
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.target_country), ''), 'Azerbaijan'), 1, 150) AS VARCHAR2(150 CHAR)) AS target_country,
@@ -118,9 +119,9 @@ SELECT /*+ PARALLEL(8) */
     NVL(TRIM(TO_CHAR(t.is_issuing)), '0')                                                             AS is_issuing,
     NVL(TRIM(TO_CHAR(t.is_acquiring)), '0')                                                           AS is_acquiring,
     CAST(SUBSTR(t.is_issuing_category, 1, 100) AS VARCHAR2(100 CHAR))                                 AS is_issuing_category,
-    CAST(SUBSTR(t.card_product_type_category, 1, 100) AS VARCHAR2(100 CHAR))                          AS card_product_type_category,
+    CAST(SUBSTR(TRIM(t.card_product_type_category), 1, 100) AS VARCHAR2(100 CHAR))                    AS card_product_type_category,
     CAST(SUBSTR(t.card_account_currency, 1, 50) AS VARCHAR2(50 CHAR))                                 AS card_account_currency,
-    CAST(SUBSTR(t.source_bank_name, 1, 200) AS VARCHAR2(200 CHAR))                                    AS source_bank_name,
+    CAST(SUBSTR(TRIM(t.source_bank_name), 1, 200) AS VARCHAR2(200 CHAR))                              AS source_bank_name,
     CAST(SUBSTR(t.acquiring_device_type, 1, 100) AS VARCHAR2(100 CHAR))                               AS acquiring_device_type,
     CAST(SUBSTR(t.trans_group, 1, 100) AS VARCHAR2(100 CHAR))                                         AS trans_group,
     CAST(SUBSTR(t.operation_type, 1, 100) AS VARCHAR2(100 CHAR))                                      AS operation_type,
@@ -132,7 +133,8 @@ FROM bi_transaction_masked t
 WHERE TRIM(TO_CHAR(t.is_issuing)) = '1'
 GROUP BY
     TRUNC(t.report_date, 'MM'),
-    CAST(SUBSTR(t.source_bank_name, 1, 200) AS VARCHAR2(200 CHAR)),
+    CAST(SUBSTR(TRIM(t.target_bank_name), 1, 200) AS VARCHAR2(200 CHAR)),
+    CAST(SUBSTR(TRIM(t.source_bank_name), 1, 200) AS VARCHAR2(200 CHAR)),
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.source_country), ''), 'OTHER'), 1, 150) AS VARCHAR2(150 CHAR)),
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.source_country_category), ''), 'OTHER'), 1, 100) AS VARCHAR2(100 CHAR)),
     CAST(SUBSTR(COALESCE(NULLIF(TRIM(t.target_country), ''), 'Azerbaijan'), 1, 150) AS VARCHAR2(150 CHAR)),
@@ -142,7 +144,7 @@ GROUP BY
     NVL(TRIM(TO_CHAR(t.is_issuing)), '0'),
     NVL(TRIM(TO_CHAR(t.is_acquiring)), '0'),
     CAST(SUBSTR(t.is_issuing_category, 1, 100) AS VARCHAR2(100 CHAR)),
-    CAST(SUBSTR(t.card_product_type_category, 1, 100) AS VARCHAR2(100 CHAR)),
+    CAST(SUBSTR(TRIM(t.card_product_type_category), 1, 100) AS VARCHAR2(100 CHAR)),
     CAST(SUBSTR(t.card_account_currency, 1, 50) AS VARCHAR2(50 CHAR)),
     CAST(SUBSTR(t.acquiring_device_type, 1, 100) AS VARCHAR2(100 CHAR)),
     CAST(SUBSTR(t.trans_group, 1, 100) AS VARCHAR2(100 CHAR)),
@@ -154,3 +156,4 @@ CREATE INDEX idx_mv_worldmap_src_country ON pg_mv_req5_world_map (SOURCE_COUNTRY
 CREATE INDEX idx_mv_worldmap_tgt_country ON pg_mv_req5_world_map (TARGET_COUNTRY) NOLOGGING;
 CREATE INDEX idx_mv_worldmap_pay_sys     ON pg_mv_req5_world_map (PAYMENT_SYSTEM) NOLOGGING;
 CREATE INDEX idx_mv_worldmap_src_bank    ON pg_mv_req5_world_map (SOURCE_BANK_NAME) NOLOGGING;
+CREATE INDEX idx_mv_worldmap_tgt_bank    ON pg_mv_req5_world_map (TARGET_BANK_NAME) NOLOGGING;

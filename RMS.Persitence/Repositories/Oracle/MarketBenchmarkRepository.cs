@@ -195,9 +195,6 @@ namespace RMS.Persitence.Repositories.Oracle
                 dateFilter.Add("b.REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
                     new DateTime(f.EndDate.Value.Year, f.EndDate.Value.Month, 1));
 
-            if (f.ReportMonth == default && f.StartDate is null && f.EndDate is null)
-                dateFilter.AddRaw($"b.REPORT_MONTH = {LatestNonEmptyBenchmarkMonthSubquery}");
-
             var dimFilter = new FilterBuilder()
                 .AddString("WM_BANK = :BankName", "BankName", f.BankName)
                 .AddString("WM_REGION = :Region", "Region", f.RegionNameClean)

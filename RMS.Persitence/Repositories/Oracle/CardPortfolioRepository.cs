@@ -512,19 +512,24 @@ namespace RMS.Persistence.Repositories.Cards
         // ─────────────────────────────────────────────
         public async Task<TrendChartResponse> GetTrendAsync(TrendChartRequest r, CancellationToken ct = default)
         {
-            var dim = SafeDim(r.Dimension);
+            var isTotal = string.Equals(r.Dimension?.Trim(), "total", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(r.Dimension?.Trim(), "all", StringComparison.OrdinalIgnoreCase);
+            var dim = isTotal ? null : SafeDim(r.Dimension);
             var filter = BuildCommonFilter(r, "m");
 
-            if (r.DimValues != null && r.DimValues.Count > 0)
+            if (!isTotal && r.DimValues != null && r.DimValues.Count > 0)
                 filter.AddList($"m.{dim}", "DimValues", r.DimValues);
 
             var isYear = string.Equals(r.Granularity?.Trim(), "year", StringComparison.OrdinalIgnoreCase);
+            var selectDim = isTotal ? "'All'" : dim!;
+            var groupDimPrefix = isTotal ? "" : $"{dim}, ";
+            var orderDimPrefix = isTotal ? "" : $"{dim}, ";
 
             var sql = isYear
                 ? $"""
                 WITH ranked AS (
                     SELECT
-                        {dim}                        AS series_label,
+                        {selectDim}                  AS series_label,
                         TRUNC(report_month, 'YYYY')  AS period,
                         report_month,
                         total_cards,
@@ -543,13 +548,13 @@ namespace RMS.Persistence.Repositories.Cards
                 """
                 : $"""
                 SELECT
-                    {dim}            AS series_label,
+                    {selectDim}      AS series_label,
                     report_month     AS period,
                     SUM(total_cards) AS cnt
                 FROM mv_card_portfolio m
                 {filter.WhereClause}
-                GROUP BY {dim}, report_month
-                ORDER BY {dim}, period
+                GROUP BY {groupDimPrefix}report_month
+                ORDER BY {orderDimPrefix}period
                 """;
 
             var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(

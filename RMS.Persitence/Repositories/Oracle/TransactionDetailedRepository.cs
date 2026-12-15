@@ -191,14 +191,14 @@ namespace RMS.Persitence.Repositories.Oracle
 
             builder
                 .AddTimestampRange("report_day", "dateFrom", "dateTo", filter.DateFrom, filter.DateTo)
-                .AddString("issuing_category = :issuingCategory", "issuingCategory", filter.IssuingCategory)
-                .AddString("payment_system = :paymentSystem", "paymentSystem", filter.PaymentSystem)
-                .AddString("acquiring_device_type = :device", "device", filter.AcquiringDevice)
-                .AddString("card_product_type_category = :cardType", "cardType", filter.CardType)
-                .AddString("transaction_currency = :currency", "currency", filter.Currency)
-                .AddString("operation_type = :operationType", "operationType", filter.OperationType)
-                .AddString("trans_group = :transGroup", "transGroup", filter.TransGroup)
-                .AddString("token_status = :tokenStatus", "tokenStatus", filter.TokenStatus);
+                .AddNormalizedString("issuing_category", "issuingCategory", filter.IssuingCategory)
+                .AddNormalizedString("payment_system", "paymentSystem", filter.PaymentSystem)
+                .AddNormalizedString("acquiring_device_type", "device", filter.AcquiringDevice)
+                .AddNormalizedString("card_product_type_category", "cardType", filter.CardType)
+                .AddNormalizedString("transaction_currency", "currency", filter.Currency)
+                .AddNormalizedString("operation_type", "operationType", filter.OperationType)
+                .AddNormalizedString("trans_group", "transGroup", filter.TransGroup)
+                .AddNormalizedString("token_status", "tokenStatus", filter.TokenStatus);
 
             if (includeSourceBank)
                 builder.AddString("source_bank_name = :sourceBankName", "sourceBankName", filter.SourceBankName);

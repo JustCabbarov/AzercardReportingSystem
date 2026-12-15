@@ -43,7 +43,7 @@ namespace RMS.Application.Services.Oracle
         }
 
         public Task<IEnumerable<SummaryItem>> GetSummaryAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default)
@@ -61,7 +61,7 @@ namespace RMS.Application.Services.Oracle
         }
 
         public Task<IEnumerable<ShareItem>> GetShareAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             string? dimension,
             List<string>? bankNames,
             List<string>? regionNames,
@@ -82,7 +82,7 @@ namespace RMS.Application.Services.Oracle
         }
 
         public Task<IEnumerable<MomItem>> GetMomComparisonAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default)
@@ -113,66 +113,70 @@ namespace RMS.Application.Services.Oracle
         private async Task<DeviceTrendResponse> ComputeTrendAsync(DeviceTrendRequest r, CancellationToken ct = default)
         {
             // EndDate-dən sonrakı 12 ayı proqnozlaşdır; illik artım faizi üçün 24 aylıq tarixçə lazımdır
-            var endDate = r.DateTo;
+            var endDate = r.DateTo ?? DateTime.Today;
             var historyStart = new DateTime(endDate.Year, endDate.Month, 1).AddMonths(-24);
 
             DeviceTrendResponse response;
             DeviceTrendResponse? historyResponse = null;
 
-            var reqStartMonth = new DateTime(r.DateFrom.Year, r.DateFrom.Month, 1);
-            var reqEndMonth = new DateTime(r.DateTo.Year, r.DateTo.Month, 1);
-
-            if (r.DateFrom > historyStart && reqStartMonth <= reqEndMonth)
+            if (r.DateFrom is not null && r.DateFrom.Value > historyStart)
             {
-                var unionResponse = await _repo.GetTrendAsync(new DeviceTrendRequest
-                {
-                    DateFrom         = historyStart,
-                    DateTo           = endDate,
-                    Dimension        = r.Dimension,
-                    DimensionValues  = r.DimensionValues,
-                    BankNames        = r.BankNames,
-                    RegionNames      = r.RegionNames,
-                    MccNames         = r.MccNames,
-                    RetailCategories = r.RetailCategories
-                }, ct);
+                var reqStartMonth = new DateTime(r.DateFrom.Value.Year, r.DateFrom.Value.Month, 1);
+                var reqEndMonth = new DateTime(endDate.Year, endDate.Month, 1);
 
-                historyResponse = unionResponse;
-                response = new DeviceTrendResponse
+                if (reqStartMonth <= reqEndMonth)
                 {
-                    Series = unionResponse.Series
-                        .Select(s => new DeviceTrendSeries
-                        {
-                            Label  = s.Label,
-                            Points = s.Points
-                                .Where(p => p.Period >= reqStartMonth && p.Period <= reqEndMonth)
-                                .ToList()
-                        })
-                        .Where(s => s.Points.Count > 0)
-                        .ToList()
-                };
-            }
-            else if (r.DateFrom > historyStart)
-            {
-                var responseTask = _repo.GetTrendAsync(r, ct);
-                var historyTask = _repo.GetTrendAsync(new DeviceTrendRequest
-                {
-                    DateFrom         = historyStart,
-                    DateTo           = endDate,
-                    Dimension        = r.Dimension,
-                    DimensionValues  = r.DimensionValues,
-                    BankNames        = r.BankNames,
-                    RegionNames      = r.RegionNames,
-                    MccNames         = r.MccNames,
-                    RetailCategories = r.RetailCategories
-                }, ct);
+                    var unionResponse = await _repo.GetTrendAsync(new DeviceTrendRequest
+                    {
+                        DateFrom         = historyStart,
+                        DateTo           = r.DateTo,
+                        Dimension        = r.Dimension,
+                        DimensionValues  = r.DimensionValues,
+                        BankNames        = r.BankNames,
+                        RegionNames      = r.RegionNames,
+                        MccNames         = r.MccNames,
+                        RetailCategories = r.RetailCategories
+                    }, ct);
 
-                await Task.WhenAll(responseTask, historyTask);
-                response = await responseTask;
-                historyResponse = await historyTask;
+                    historyResponse = unionResponse;
+                    response = new DeviceTrendResponse
+                    {
+                        Series = unionResponse.Series
+                            .Select(s => new DeviceTrendSeries
+                            {
+                                Label  = s.Label,
+                                Points = s.Points
+                                    .Where(p => p.Period >= reqStartMonth && p.Period <= reqEndMonth)
+                                    .ToList()
+                            })
+                            .Where(s => s.Points.Count > 0)
+                            .ToList()
+                    };
+                }
+                else
+                {
+                    var responseTask = _repo.GetTrendAsync(r, ct);
+                    var historyTask = _repo.GetTrendAsync(new DeviceTrendRequest
+                    {
+                        DateFrom         = historyStart,
+                        DateTo           = endDate,
+                        Dimension        = r.Dimension,
+                        DimensionValues  = r.DimensionValues,
+                        BankNames        = r.BankNames,
+                        RegionNames      = r.RegionNames,
+                        MccNames         = r.MccNames,
+                        RetailCategories = r.RetailCategories
+                    }, ct);
+
+                    await Task.WhenAll(responseTask, historyTask);
+                    response = await responseTask;
+                    historyResponse = await historyTask;
+                }
             }
             else
             {
                 response = await _repo.GetTrendAsync(r, ct);
+                historyResponse = response;
             }
 
             var historyByLabel = historyResponse?.Series
@@ -182,7 +186,14 @@ namespace RMS.Application.Services.Oracle
             {
                 List<DeviceTrendPoint>? historyPoints = null;
                 historyByLabel?.TryGetValue(series.Label, out historyPoints);
-                AppendGrowthRateForecast(series, endDate, historyPoints);
+                var maxActual = (historyPoints is { Count: > 0 } ? historyPoints : series.Points.Where(p => !p.IsForecast))
+                    .Select(p => p.Period)
+                    .DefaultIfEmpty(endDate)
+                    .Max();
+                var effectiveEndDate = r.DateTo is null
+                    ? maxActual
+                    : (maxActual < endDate ? maxActual : endDate);
+                AppendGrowthRateForecast(series, effectiveEndDate, historyPoints);
             }
 
             return response;
@@ -224,7 +235,7 @@ namespace RMS.Application.Services.Oracle
         // ── DİGƏR METODLAR ───────────────────────────────────────────────────────
 
         public Task<IEnumerable<XyItem>> GetXyAnalysisAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             string xDimension, string yDimension,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
@@ -248,7 +259,7 @@ namespace RMS.Application.Services.Oracle
                 : _cache.GetOrCreateAsync("oracle:lookup:devices:latest-month", token => _repo.GetLatestReportMonthAsync(token), LookupTtl, ct);
 
         public Task<object> GetTotalDevicesAsync(
-            DateTime dateFrom, DateTime dateTo,
+            DateTime? dateFrom, DateTime? dateTo,
             List<string>? bankNames, List<string>? regionNames,
             List<string>? mccNames, List<string>? retailCategories,
             CancellationToken ct = default)

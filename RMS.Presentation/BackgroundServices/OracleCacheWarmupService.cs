@@ -229,7 +229,7 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
         foreach (var r in acqRanges)
         {
             phase2Routes.Add($"/api/AcquiringDevice/dashboard?FromDate={r.DateFrom}T00:00:00&ToDate={r.DateTo}T00:00:00&Category=Turnover&AmountUnit=Min");
-            phase2Routes.Add($"/api/AcquiringDevice/trend?Dimension=trans_group&Granularity=Month&FromDate={r.DateFrom}T00:00:00&ToDate={r.DateTo}T00:00:00&Category=Turnover&AmountUnit=Min");
+            phase2Routes.Add($"/api/AcquiringDevice/trend?Dimension=total&Granularity=Month&FromDate={r.DateFrom}T00:00:00&ToDate={r.DateTo}T00:00:00&Category=Turnover&AmountUnit=Min");
         }
 
         var cardRanges = new[] { cal, cardRange }.Distinct().ToArray();

@@ -135,13 +135,13 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddTimestampRange("report_day", "dateFrom", "dateTo", f.DateFrom, f.DateTo)
                 .AddString("target_bank_name = :targetBank", "targetBank", f.TargetBankName)
                 .AddString("source_bank_name = :sourceBank", "sourceBank", f.SourceBankName)
-                .AddString("card_product_type_category = :cardType", "cardType", f.CardProductType)
-                .AddString("payment_system = :paymentSystem", "paymentSystem", f.PaymentSystem)
-                .AddString("trans_group = :transGroup", "transGroup", f.TransGroup)
-                .AddString("operation_type = :operationType", "operationType", f.OperationType)
-                .AddString("token_status = :tokenStatus", "tokenStatus", f.TokenStatus)
+                .AddNormalizedString("card_product_type_category", "cardType", f.CardProductType)
+                .AddNormalizedString("payment_system", "paymentSystem", f.PaymentSystem)
+                .AddNormalizedString("trans_group", "transGroup", f.TransGroup)
+                .AddNormalizedString("operation_type", "operationType", f.OperationType)
+                .AddNormalizedString("token_status", "tokenStatus", f.TokenStatus)
                 .AddString("TRIM(TO_CHAR(is_contactless)) = :isContactless", "isContactless", NormalizeContactless(f.IsContactless))
-                .AddString("transaction_currency = :currency", "currency", f.TransactionCurrency);
+                .AddNormalizedString("transaction_currency", "currency", f.TransactionCurrency);
         }
     }
 }

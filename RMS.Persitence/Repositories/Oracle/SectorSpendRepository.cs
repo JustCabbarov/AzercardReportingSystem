@@ -87,7 +87,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 filter.Add("REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
                     new DateTime(endDate.Value.Year, endDate.Value.Month, 1));
 
-            if (month is null && startDate is null && endDate is null)
+            if (pageReq is not null && month is null && startDate is null && endDate is null)
                 filter.AddRaw("REPORT_MONTH = (SELECT MAX(REPORT_MONTH) FROM pg_mv_req8_sector_spend)");
 
             var baseSql = SelectColumns + $" {filter.WhereClause}";

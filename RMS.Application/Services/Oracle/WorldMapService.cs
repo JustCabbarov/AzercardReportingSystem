@@ -28,7 +28,7 @@ namespace RMS.Application.Services.Oracle
             _logger = logger;
         }
 
-        public Task<PagedResult<WorldMapTransaction>> FilterAsync(
+        public Task<WorldMapFilterResult> FilterAsync(
             WorldMapTransaction f,
             PageRequest? pageReq = null,
             CancellationToken ct = default)
@@ -44,7 +44,7 @@ namespace RMS.Application.Services.Oracle
             return _cache.GetOrCreateAsync(key, token => FetchFilteredAsync(f, pageReq, token), DataTtl, ct);
         }
 
-        private async Task<PagedResult<WorldMapTransaction>> FetchFilteredAsync(
+        private async Task<WorldMapFilterResult> FetchFilteredAsync(
             WorldMapTransaction f, PageRequest? pageReq, CancellationToken ct)
         {
             var telemetry = RequestTelemetryContext.Current;
@@ -76,9 +76,8 @@ namespace RMS.Application.Services.Oracle
             List<string> Pick(string col) =>
                 cols.TryGetValue(col, out var list) ? list : new List<string>();
 
+            var targetBankNames = Pick("TARGET_BANK_NAME");
             var sourceBankNames = Pick("SOURCE_BANK_NAME");
-            if (sourceBankNames.Count == 0)
-                sourceBankNames = Pick("BANK_NAME");
 
             var dto = new WorldMapFilterOptionsDto
             {
@@ -86,6 +85,7 @@ namespace RMS.Application.Services.Oracle
                 CardProductTypeCategories = Pick("CARD_PRODUCT_TYPE_CATEGORY"),
                 PaymentSystems = Pick("PAYMENT_SYSTEM"),
                 CardAccountCurrencies = Pick("CARD_ACCOUNT_CURRENCY"),
+                TargetBankNames = targetBankNames,
                 SourceBankNames = sourceBankNames,
                 AcquiringDeviceTypes = Pick("ACQUIRING_DEVICE_TYPE"),
                 TransGroups = Pick("TRANS_GROUP"),

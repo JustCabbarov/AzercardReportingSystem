@@ -157,6 +157,14 @@ namespace RMS.Application.Services.Oracle
             if (realHistory.Count < 2)
                 realHistory = trend.Where(t => !t.IsForecast).ToList();
 
+            var maxActualDate = realHistory
+                .Select(t => t.PeriodDate)
+                .DefaultIfEmpty(endDate)
+                .Max();
+            var effectiveEndDate = filter.DateTo is null
+                ? maxActualDate
+                : (maxActualDate < endDate ? maxActualDate : endDate);
+
             // 3. Əvvəlki ilin artım faizinə əsasən həm Dövriyyə, həm Əməliyyat sayı üçün proqnoz hesabla
             var amountActuals = realHistory
                 .Select(t => (t.PeriodDate, t.TotalAmount))
@@ -165,10 +173,10 @@ namespace RMS.Application.Services.Oracle
                 .Select(t => (t.PeriodDate, (decimal)t.TotalTxCount))
                 .ToList();
 
-            var amountForecasts = GrowthRateForecastEngine.Compute(amountActuals, endDate, horizonMonths: 12);
+            var amountForecasts = GrowthRateForecastEngine.Compute(amountActuals, effectiveEndDate, horizonMonths: 12);
             var countForecastByMonth = GrowthRateForecastEngine
-                .Compute(countActuals, endDate, horizonMonths: 12)
-                .ToDictionary(c => c.Month, c => Math.Round(c.Forecast, 0));
+                .Compute(countActuals, effectiveEndDate, horizonMonths: 12)
+                .ToDictionary(c => c.Month);
 
             // 4. Forecast nöqtələrini trend siyahısına əlavə et
             foreach (var f in amountForecasts)
@@ -176,24 +184,28 @@ namespace RMS.Application.Services.Oracle
                 countForecastByMonth.TryGetValue(f.Month, out var txForecast);
                 trend.Add(new TrendPoint
                 {
-                    PeriodDate      = f.Month,
-                    PeriodLabel     = f.Month.ToString("MM/yyyy"),
-                    IsForecast      = true,
+                    PeriodDate          = f.Month,
+                    PeriodLabel         = f.Month.ToString("MM/yyyy"),
+                    IsForecast          = true,
 
-                    // Proqnoz dəyərləri
-                    ForecastAmount  = f.Forecast,
-                    ForecastTxCount = txForecast,
+                    // Proqnoz dəyərləri + güvən aralığı
+                    ForecastAmount      = f.Forecast,
+                    ForecastAmountLow   = f.Lower,
+                    ForecastAmountHigh  = f.Upper,
+                    ForecastTxCount     = txForecast is null ? 0m : Math.Round(txForecast.Forecast, 0),
+                    ForecastTxCountLow  = txForecast is null ? 0m : Math.Round(txForecast.Lower, 0),
+                    ForecastTxCountHigh = txForecast is null ? 0m : Math.Round(txForecast.Upper, 0),
 
                     // Real dəyərlər yoxdur (gələcək)
-                    TotalAmount     = 0,
-                    TotalTxCount    = 0,
+                    TotalAmount         = 0,
+                    TotalTxCount        = 0,
                 });
             }
 
             forecastSw.Stop();
             _logger.LogInformation(
                 "GrowthRate forecast əlavə edildi: EndDate={D}, ForecastCount={C}, SqlFetchMs={SqlMs}, ForecastMs={ForecastMs}, Endpoint={Endpoint}, RequestId={RequestId}",
-                endDate, amountForecasts.Count, sqlSw.ElapsedMilliseconds, forecastSw.ElapsedMilliseconds, telemetry?.Endpoint ?? "none", telemetry?.RequestId ?? "none");
+                effectiveEndDate, amountForecasts.Count, sqlSw.ElapsedMilliseconds, forecastSw.ElapsedMilliseconds, telemetry?.Endpoint ?? "none", telemetry?.RequestId ?? "none");
 
             return trend;
         }

@@ -78,9 +78,7 @@ public class AcquiringDeviceService : IAcquiringDeviceService
         var endDate = r.ToDate ?? DateTime.Today;
         var historyStart = new DateTime(endDate.Year, endDate.Month, 1).AddMonths(-24);
 
-        var needsSeparateHistory =
-            (r.FromDate is null && r.ToDate is null) ||
-            (r.FromDate is not null && r.FromDate.Value > historyStart);
+        var needsSeparateHistory = r.FromDate is not null && r.FromDate.Value > historyStart;
 
         AcqTrendResponse trendResponse;
         AcqTrendResponse? historyResponse = null;
@@ -104,7 +102,14 @@ public class AcquiringDeviceService : IAcquiringDeviceService
         {
             List<AcqTrendPoint>? historyPoints = null;
             historyByLabel?.TryGetValue(series.Label, out historyPoints);
-            AppendGrowthRateForecast(series, endDate, historyPoints);
+            var maxActualPeriod = (historyPoints is { Count: > 0 } ? historyPoints : series.Points.Where(p => !p.IsForecast))
+                .Select(p => p.Period)
+                .DefaultIfEmpty(endDate)
+                .Max();
+            var effectiveEndDate = r.ToDate is null
+                ? maxActualPeriod
+                : (maxActualPeriod < endDate ? maxActualPeriod : endDate);
+            AppendGrowthRateForecast(series, effectiveEndDate, historyPoints);
         }
         forecastSw.Stop();
 
@@ -118,9 +123,7 @@ public class AcquiringDeviceService : IAcquiringDeviceService
     // ── Growth-Rate Proqnoz ──────────────────────────────────────────────────────
 
     /// <summary>
-    /// Seriyaya Growth-Rate əsaslı proqnoz nöqtələri əlavə edir.
-    /// GrowthRate(M) = actual(M, prev_year) / actual(M-1, prev_year)
-    /// Forecast(M)   = Forecast_or_Actual(M-1) × GrowthRate(M)
+    /// Seriyaya Growth-Rate əsaslı proqnoz nöqtələri və güvən aralığı əlavə edir.
     /// </summary>
     private static void AppendGrowthRateForecast(
         AcqTrendSeries series,
@@ -145,6 +148,8 @@ public class AcquiringDeviceService : IAcquiringDeviceService
                 Period        = f.Month,
                 Actual        = 0,
                 Forecast      = f.Forecast,
+                ForecastLower = f.Lower,
+                ForecastUpper = f.Upper,
                 IsForecast    = true,
                 ForecastModel = "GrowthRate"
             });

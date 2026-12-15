@@ -23,7 +23,7 @@ namespace RMS.Contract.Services.Oracle
         /// <summary>Ölkə üzrə ümumi məbləği və koordinatları qaytarır (xəritə üçün).</summary>
         Task<IEnumerable<CountryAmountDto>> GetAmountByCountryAsync(string? bankName, DateTime? month, CancellationToken ct = default);
 
-        Task<PagedResult<WorldMapTransaction>> FilterAsync(
+        Task<WorldMapFilterResult> FilterAsync(
             WorldMapTransaction f,
             PageRequest? pageReq = null,
             CancellationToken ct = default);

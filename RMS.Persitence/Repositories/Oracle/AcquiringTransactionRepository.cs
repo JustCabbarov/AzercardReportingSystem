@@ -34,10 +34,64 @@ namespace RMS.Persitence.Repositories.Oracle
             "operation_type", "is_contactless", "mcc", "is_acquiring_category"
             };
 
+        private static bool IsTotalDimension(string? dim) =>
+            string.Equals(dim?.Trim(), "total", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(dim?.Trim(), "all", StringComparison.OrdinalIgnoreCase);
+
         private static string SafeDim(string dim) =>
             AllowedDimensions.Contains(dim)
                 ? dim.ToLower()
                 : throw new ArgumentException($"Invalid dimension: {dim}");
+
+        private static List<string>? NormalizeUpperList(List<string>? values)
+        {
+            if (values is null || values.Count == 0) return null;
+            var list = values
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Select(v => v.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            return list.Count > 0 ? list : null;
+        }
+
+        private static List<string>? NormalizeContactlessList(List<string>? values)
+        {
+            if (values is null || values.Count == 0) return null;
+            var list = values
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Select(v => v.Trim().ToLowerInvariant() switch
+                {
+                    "1" or "true" or "yes" or "y" or "contactless" or "bəli" => "1",
+                    "0" or "false" or "no" or "n" or "contact" or "xeyr" => "0",
+                    var other => other
+                })
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            return list.Count > 0 ? list : null;
+        }
+
+        private static FilterBuilder BuildDimensionFilter(AcquiringDeviceFilter f, string alias = "m", bool includeDeviceTypes = true)
+        {
+            var fb = new FilterBuilder();
+            if (includeDeviceTypes)
+                fb.AddList($"{alias}.acquiring_device_type_calc", "DeviceTypes", NormalizeUpperList(f.AcquiringDeviceTypes));
+
+            return fb
+                .AddList($"{alias}.trans_group", "TransGroups", f.TransGroups)
+                .AddList($"{alias}.operation_type", "OpTypes", f.OperationTypes)
+                .AddList($"{alias}.token_status", "TokenStat", f.TokenStatuses)
+                .AddList($"TO_CHAR({alias}.mcc)", "Mcc", f.Mccs)
+                .AddList($"{alias}.is_acquiring_category", "AcqCat", f.AcquiringCategories)
+                .AddList($"{alias}.target_bank_name", "TgtBank", f.TargetBankNames)
+                .AddList($"{alias}.source_bank_name", "SrcBank", f.SourceBankNames)
+                .AddList($"{alias}.target_city", "TgtCity", f.TargetCities)
+                .AddList($"{alias}.payment_system", "PaySys", f.PaymentSystems)
+                .AddList($"{alias}.is_contactless", "Contactless", NormalizeContactlessList(f.ContactlessStatuses));
+        }
+
+        private static FilterBuilder BuildCommonFilter(AcquiringDeviceFilter f, string alias = "m", bool includeDeviceTypes = true)
+            => BuildDimensionFilter(f, alias, includeDeviceTypes)
+                .AddTimestampRange($"{alias}.report_date", "FromDate", "ToDate", f.FromDate, f.ToDate);
 
         private static decimal GetDivisor(string unit) => unit switch
         {
@@ -59,20 +113,9 @@ namespace RMS.Persitence.Repositories.Oracle
         private static bool IsCountCategory(string? category) =>
             string.Equals(category?.Trim(), "count", StringComparison.OrdinalIgnoreCase);
 
-        private static FilterBuilder BuildCommonFilter(AcquiringDeviceFilter f, string alias = "m")
-            => new FilterBuilder()
-                .AddTimestampRange($"{alias}.report_date", "FromDate", "ToDate", f.FromDate, f.ToDate)
-                .AddList($"{alias}.acquiring_device_type_calc", "DeviceTypes", f.AcquiringDeviceTypes)
-                .AddList($"{alias}.trans_group", "TransGroups", f.TransGroups)
-                .AddList($"{alias}.operation_type", "OpTypes", f.OperationTypes)
-                .AddList($"{alias}.token_status", "TokenStat", f.TokenStatuses)
-                .AddList($"{alias}.mcc", "Mcc", f.Mccs)
-                .AddList($"{alias}.is_acquiring_category", "AcqCat", f.AcquiringCategories)
-                .AddList($"{alias}.target_bank_name", "TgtBank", f.TargetBankNames)
-                .AddList($"{alias}.source_bank_name", "SrcBank", f.SourceBankNames)
-                .AddList($"{alias}.target_city", "TgtCity", f.TargetCities)
-                .AddList($"{alias}.payment_system", "PaySys", f.PaymentSystems)
-                .AddList($"{alias}.is_contactless", "Contactless", f.ContactlessStatuses);
+        private static bool IsAvgCategory(string? category) =>
+            string.Equals(category?.Trim(), "avg", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(category?.Trim(), "average", StringComparison.OrdinalIgnoreCase);
 
         private static AcquiringFilterOptionsResponse? _cachedFilterOptions;
         private static DateTime _filterOptionsCacheExpiry = DateTime.MinValue;
@@ -408,10 +451,11 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         public async Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r, CancellationToken ct = default)
         {
-            var dim = SafeDim(r.Dimension);
+            var isTotal = IsTotalDimension(r.Dimension);
+            var dim = isTotal ? null : SafeDim(r.Dimension);
             var filter = BuildCommonFilter(r);
 
-            if (r.DimValues?.Count > 0)
+            if (!isTotal && r.DimValues?.Count > 0)
                 filter.AddList($"m.{dim}", "DimValues", r.DimValues);
 
             var truncExpr = (r.Granularity?.Trim().ToLowerInvariant()) switch
@@ -427,15 +471,19 @@ namespace RMS.Persitence.Repositories.Oracle
             var dp = new DynamicParameters(filter.Parameters);
             dp.Add("Divisor", divisor);
 
+            var selectDim = isTotal ? "'Total'" : dim!;
+            var groupByClause = isTotal ? truncExpr : $"{dim}, {truncExpr}";
+            var orderByClause = isTotal ? "period" : $"{dim}, period";
+
             var sql = $"""
             SELECT
-                {dim}                              AS series_label,
+                {selectDim}                        AS series_label,
                 {truncExpr}                        AS period,
                 ROUND({valExpr} / :Divisor, 2)     AS actual
             FROM mv_acquiring_device_transaction m
             {filter.WhereClause}
-            GROUP BY {dim}, {truncExpr}
-            ORDER BY {dim}, period
+            GROUP BY {groupByClause}
+            ORDER BY {orderByClause}
             """;
 
             var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
@@ -472,21 +520,11 @@ namespace RMS.Persitence.Repositories.Oracle
         public async Task<(AcqTrendResponse Trend, AcqTrendResponse History)> GetTrendWithHistoryAsync(
             AcquiringTrendRequest r, DateTime historyStart, DateTime historyEnd, CancellationToken ct = default)
         {
-            var dim = SafeDim(r.Dimension);
-            var unionFilter = new FilterBuilder()
-                .AddList("m.acquiring_device_type_calc", "DeviceTypes", r.AcquiringDeviceTypes)
-                .AddList("m.trans_group", "TransGroups", r.TransGroups)
-                .AddList("m.operation_type", "OpTypes", r.OperationTypes)
-                .AddList("m.token_status", "TokenStat", r.TokenStatuses)
-                .AddList("m.mcc", "Mcc", r.Mccs)
-                .AddList("m.is_acquiring_category", "AcqCat", r.AcquiringCategories)
-                .AddList("m.target_bank_name", "TgtBank", r.TargetBankNames)
-                .AddList("m.source_bank_name", "SrcBank", r.SourceBankNames)
-                .AddList("m.target_city", "TgtCity", r.TargetCities)
-                .AddList("m.payment_system", "PaySys", r.PaymentSystems)
-                .AddList("m.is_contactless", "Contactless", r.ContactlessStatuses);
+            var isTotal = IsTotalDimension(r.Dimension);
+            var dim = isTotal ? null : SafeDim(r.Dimension);
+            var unionFilter = BuildDimensionFilter(r);
 
-            if (r.DimValues?.Count > 0)
+            if (!isTotal && r.DimValues?.Count > 0)
                 unionFilter.AddList($"m.{dim}", "DimValues", r.DimValues);
 
             var dp = new DynamicParameters(unionFilter.Parameters);
@@ -525,18 +563,22 @@ namespace RMS.Persitence.Repositories.Oracle
             var reqValExpr = GetConditionalValueExpr(r.Category, reqCond);
             var histValExpr = GetConditionalValueExpr(r.Category, histCond);
 
+            var selectDim = isTotal ? "'Total'" : dim!;
+            var groupByClause = isTotal ? "period_month" : $"{dim}, period_month";
+            var orderByClause = isTotal ? "period_month" : $"{dim}, period_month";
+
             var sql = $"""
             SELECT
-                {dim}                              AS series_label,
-                period_month                       AS period,
+                {selectDim}                           AS series_label,
+                period_month                          AS period,
                 COUNT(CASE WHEN {reqCond} THEN 1 END) AS req_cnt,
                 ROUND({reqValExpr} / :Divisor, 2)     AS req_actual,
                 COUNT(CASE WHEN {histCond} THEN 1 END) AS hist_cnt,
                 ROUND({histValExpr} / :Divisor, 2)    AS hist_actual
             FROM mv_acquiring_device_transaction m
             {unionFilter.WhereClause}
-            GROUP BY {dim}, period_month
-            ORDER BY {dim}, period_month
+            GROUP BY {groupByClause}
+            ORDER BY {orderByClause}
             """;
 
             var rows = (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
@@ -642,28 +684,185 @@ namespace RMS.Persitence.Repositories.Oracle
                 ct)).ToList();
         }
 
+        private sealed class DashboardAggRow
+        {
+            public string Group_Key { get; set; } = "";
+            public string? Label { get; set; }
+            public decimal Local_Amount { get; set; }
+            public long Tx_Count { get; set; }
+        }
+
+        private static decimal ComputeMetricValue(decimal localAmount, long txCount, string? category, decimal divisor)
+        {
+            decimal raw = IsCountCategory(category)
+                ? txCount
+                : IsAvgCategory(category)
+                    ? (txCount == 0 ? 0m : localAmount / txCount)
+                    : localAmount;
+            return Math.Round(raw / divisor, 2);
+        }
+
         // ─────────────────────────────────────────────
-        // DASHBOARD — bütün qrafiklər paralel
+        // DASHBOARD — tək-keçidli GROUPING SETS sorğusu (6 ayrı skan əvəzinə)
         // ─────────────────────────────────────────────
         public async Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            var t1 = GetDeviceSummaryAsync(f, ct);
-            var t2 = GetPieChartAsync(f, ct);
-            var t3 = GetTransGroupChartAsync(f, ct);
-            var t4 = GetPaymentSystemChartAsync(f, ct);
-            var t5 = GetSourceBankChartAsync(f, ct);
-            var t6 = GetTargetBankChartAsync(f, ct);
+            var filter = BuildCommonFilter(f);
+            var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
 
-            await Task.WhenAll(t1, t2, t3, t4, t5, t6);
+            const string groupingSqlTemplate = """
+                SELECT
+                    CASE
+                        WHEN GROUPING(acquiring_device_type_calc) = 0 THEN 'device'
+                        WHEN GROUPING(trans_group) = 0                THEN 'trans'
+                        WHEN GROUPING(payment_system) = 0             THEN 'pay_sys'
+                        WHEN GROUPING(source_bank_name) = 0           THEN 'src_bank'
+                        WHEN GROUPING(target_bank_name) = 0           THEN 'tgt_bank'
+                    END AS group_key,
+                    CASE
+                        WHEN GROUPING(acquiring_device_type_calc) = 0 THEN TO_CHAR(acquiring_device_type_calc)
+                        WHEN GROUPING(trans_group) = 0                THEN TO_CHAR(trans_group)
+                        WHEN GROUPING(payment_system) = 0             THEN TO_CHAR(payment_system)
+                        WHEN GROUPING(source_bank_name) = 0           THEN TO_CHAR(source_bank_name)
+                        WHEN GROUPING(target_bank_name) = 0           THEN TO_CHAR(target_bank_name)
+                    END AS label,
+                    SUM(local_amount)      AS local_amount,
+                    SUM(transaction_count) AS tx_count
+                FROM mv_acquiring_device_transaction m
+                {0}
+                GROUP BY GROUPING SETS (
+                    (acquiring_device_type_calc),
+                    (trans_group),
+                    (payment_system),
+                    (source_bank_name),
+                    (target_bank_name)
+                )
+                """;
+
+            var mainSql = string.Format(groupingSqlTemplate, filter.WhereClause);
+
+            Task<List<DeviceSummaryRow>>? allDevicesSummaryTask = null;
+            if (f.AcquiringDeviceTypes is { Count: > 0 })
+            {
+                var noDeviceFilter = new AcquiringDeviceFilter
+                {
+                    FromDate = f.FromDate,
+                    ToDate = f.ToDate,
+                    Category = f.Category,
+                    AmountUnit = f.AmountUnit,
+                    AcquiringDeviceTypes = null,
+                    TransGroups = f.TransGroups,
+                    OperationTypes = f.OperationTypes,
+                    TokenStatuses = f.TokenStatuses,
+                    Mccs = f.Mccs,
+                    AcquiringCategories = f.AcquiringCategories,
+                    TargetBankNames = f.TargetBankNames,
+                    SourceBankNames = f.SourceBankNames,
+                    TargetCities = f.TargetCities,
+                    PaymentSystems = f.PaymentSystems,
+                    ContactlessStatuses = f.ContactlessStatuses,
+                };
+                allDevicesSummaryTask = GetDeviceSummaryAsync(noDeviceFilter, ct);
+            }
+
+            var mainTask = OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<DashboardAggRow>(new CommandDefinition(
+                    mainSql, filter.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct);
+
+            if (allDevicesSummaryTask is not null)
+                await Task.WhenAll(mainTask, allDevicesSummaryTask);
+            else
+                await mainTask;
+
+            var rows = (await mainTask).ToList();
+            var unitDivisor = GetDivisor(f.AmountUnit);
+
+            List<(string Label, decimal Val, long Cnt)> BuildBucket(string key, bool skipNullLabel = false)
+            {
+                return rows
+                    .Where(r => r.Group_Key == key && (!skipNullLabel || !string.IsNullOrWhiteSpace(r.Label)))
+                    .Select(r => (
+                        Label: r.Label ?? "",
+                        Val: ComputeMetricValue(r.Local_Amount, r.Tx_Count, f.Category, divisor),
+                        Cnt: r.Tx_Count))
+                    .OrderByDescending(x => x.Val)
+                    .ToList();
+            }
+
+            var deviceSummary = allDevicesSummaryTask is not null
+                ? await allDevicesSummaryTask
+                : rows
+                    .Where(r => r.Group_Key == "device")
+                    .Select(r => new DeviceSummaryRow
+                    {
+                        DeviceType = r.Label ?? "",
+                        Volume = Math.Round(r.Local_Amount / unitDivisor, 2),
+                        Count = r.Tx_Count,
+                        AvgAmount = Math.Round(r.Tx_Count == 0 ? 0m : r.Local_Amount / r.Tx_Count, 2),
+                    })
+                    .OrderByDescending(x => x.Volume)
+                    .ToList();
+
+            var pieBucket = BuildBucket("device");
+            var pieTotal = pieBucket.Sum(x => x.Val);
+            var pieChart = pieBucket.Select(x => new AcqPieItem
+            {
+                Label = x.Label,
+                Value = x.Val,
+                Count = x.Cnt,
+                Percent = pieTotal == 0m ? 0d : Math.Round((double)(x.Val * 100m / pieTotal), 2),
+            }).ToList();
+
+            var transBucket = BuildBucket("trans");
+            var transTotal = transBucket.Sum(x => x.Val);
+            var transGroupChart = transBucket.Select(x => new TransGroupItem
+            {
+                TransGroup = x.Label,
+                Value = x.Val,
+                Count = x.Cnt,
+                Percent = transTotal == 0m ? 0d : Math.Round((double)(x.Val * 100m / transTotal), 2),
+            }).ToList();
+
+            var payBucket = BuildBucket("pay_sys");
+            var payTotal = payBucket.Sum(x => x.Val);
+            var paymentSysChart = payBucket.Select(x => new PaymentSystemItem
+            {
+                PaymentSystem = x.Label,
+                Value = x.Val,
+                Count = x.Cnt,
+                Percent = payTotal == 0m ? 0d : Math.Round((double)(x.Val * 100m / payTotal), 2),
+            }).ToList();
+
+            var srcBucket = BuildBucket("src_bank", skipNullLabel: true);
+            var srcTotal = srcBucket.Sum(x => x.Val);
+            var sourceBankChart = srcBucket.Take(20).Select(x => new BankItem
+            {
+                BankName = x.Label,
+                Value = x.Val,
+                Count = x.Cnt,
+                Percent = srcTotal == 0m ? 0d : Math.Round((double)(x.Val * 100m / srcTotal), 2),
+            }).ToList();
+
+            var tgtBucket = BuildBucket("tgt_bank", skipNullLabel: true);
+            var tgtTotal = tgtBucket.Sum(x => x.Val);
+            var targetBankChart = tgtBucket.Take(20).Select(x => new BankItem
+            {
+                BankName = x.Label,
+                Value = x.Val,
+                Count = x.Cnt,
+                Percent = tgtTotal == 0m ? 0d : Math.Round((double)(x.Val * 100m / tgtTotal), 2),
+            }).ToList();
 
             return new AcquiringDashboardResponse
             {
-                DeviceSummary = await t1,
-                PieChart = await t2,
-                TransGroupChart = await t3,
-                PaymentSysChart = await t4,
-                SourceBankChart = await t5,
-                TargetBankChart = await t6,
+                DeviceSummary = deviceSummary,
+                PieChart = pieChart,
+                TransGroupChart = transGroupChart,
+                PaymentSysChart = paymentSysChart,
+                SourceBankChart = sourceBankChart,
+                TargetBankChart = targetBankChart,
             };
         }
     }

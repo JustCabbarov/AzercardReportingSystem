@@ -12,6 +12,7 @@ namespace RMS.Domain.Entities.Oracle
         public DateTime? StartDate { get; set; }
         public DateTime? EndDate { get; set; }
         public string BankName { get; set; } = "";
+        public string? TargetBankName { get; set; }
         public string? SourceCountry { get; set; }
         public string? SourceCountryCategory { get; set; }
         public string? TargetCountry { get; set; }
@@ -35,5 +36,12 @@ namespace RMS.Domain.Entities.Oracle
         public decimal? SourceLongitude { get; set; }
         public decimal? TargetLatitude { get; set; }
         public decimal? TargetLongitude { get; set; }
+    }
+
+    public class WorldMapFilterResult : PagedResult<WorldMapTransaction>
+    {
+        public decimal TotalAmount { get; set; }
+        public long TotalOperations { get; set; }
+        public decimal AverageAmount { get; set; }
     }
 }

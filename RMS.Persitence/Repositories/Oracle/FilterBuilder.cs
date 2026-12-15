@@ -39,6 +39,17 @@ namespace RMS.Persitence.Repositories.Oracle
         }
 
         /// <summary>
+        /// Case-insensitive və boşluqdan təmizlənmiş string bərabərliyi üçün.
+        /// </summary>
+        public FilterBuilder AddNormalizedString(string column, string paramName, string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return this;
+            _conditions.Add($"UPPER(TRIM({column})) = UPPER(:{paramName})");
+            _param.Add(paramName, value.Trim());
+            return this;
+        }
+
+        /// <summary>
         /// Boolean sahələr üçün — null olduqda şərt əlavə edilmir.
         /// Oracle-da həm VARCHAR2 ('1'/'0'), həm də NUMBER(1) (1/0) sütunlarda indeksin işləməsi üçün string ötürülür.
         /// </summary>
@@ -53,9 +64,58 @@ namespace RMS.Persitence.Repositories.Oracle
         public FilterBuilder AddList(string column, string paramName, List<string>? values)
         {
             if (values is null || values.Count == 0) return this;
-            _conditions.Add($"{column} IN :{paramName}");
-            _param.Add(paramName, values);
+
+            var cleaned = values
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Select(v => v.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            if (cleaned.Count == 0) return this;
+
+            AddChunkedInClause(column, paramName, cleaned);
             return this;
+        }
+
+        /// <summary>
+        /// Case-insensitive və TRIM olunmuş siyahı filtri (Oracle ORA-01795 üçün 999-luq chunk-larla).
+        /// </summary>
+        public FilterBuilder AddNormalizedList(string column, string paramName, List<string>? values)
+        {
+            if (values is null || values.Count == 0) return this;
+
+            var cleaned = values
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Select(v => v.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            if (cleaned.Count == 0) return this;
+
+            AddChunkedInClause($"UPPER(TRIM({column}))", paramName, cleaned);
+            return this;
+        }
+
+        private void AddChunkedInClause(string columnExpr, string paramName, List<string> values)
+        {
+            const int maxChunk = 999;
+            var chunks = new List<string>();
+            int idx = 0;
+
+            for (int start = 0; start < values.Count; start += maxChunk)
+            {
+                var count = Math.Min(maxChunk, values.Count - start);
+                var bindNames = new List<string>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    var pName = $"{paramName}_{idx++}";
+                    _param.Add(pName, values[start + i]);
+                    bindNames.Add($":{pName}");
+                }
+                chunks.Add($"{columnExpr} IN ({string.Join(", ", bindNames)})");
+            }
+
+            _conditions.Add(chunks.Count == 1 ? chunks[0] : $"({string.Join(" OR ", chunks)})");
         }
 
         /// <summary>

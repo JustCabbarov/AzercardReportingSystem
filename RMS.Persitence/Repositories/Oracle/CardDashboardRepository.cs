@@ -55,12 +55,12 @@ public class CardDashboardRepository : ICardDashboardRepository
         return new FilterBuilder()
             .AddPeriodRange(col, "DateFrom", "DateTo", f.DateFrom, f.DateTo,
                 dt => NormalizePeriodStart(dt, f.DateGrouping))
-            .AddString("PAYMENT_SYSTEM = :PS", "PS", f.PaymentSystem)
-            .AddString("IS_ISSUING_CATEGORY = :PT", "PT", f.PaymentType)
-            .AddString("OPERATION_TYPE = :OT", "OT", f.OperationType)
-            .AddString("CARD_PRODUCT_TYPE_CATEGORY = :CT", "CT", f.CardTypeCategory)
-            .AddString("TOKEN_STATUS = :TS", "TS", f.TokenStatus)
-            .AddString("TRANS_GROUP = :TG", "TG", f.TransGroup)
+            .AddNormalizedString("PAYMENT_SYSTEM", "PS", f.PaymentSystem)
+            .AddNormalizedString("IS_ISSUING_CATEGORY", "PT", f.PaymentType)
+            .AddNormalizedString("OPERATION_TYPE", "OT", f.OperationType)
+            .AddNormalizedString("CARD_PRODUCT_TYPE_CATEGORY", "CT", f.CardTypeCategory)
+            .AddNormalizedString("TOKEN_STATUS", "TS", f.TokenStatus)
+            .AddNormalizedString("TRANS_GROUP", "TG", f.TransGroup)
             .AddString("TARGET_BANK_NAME = :TB", "TB", f.TargetBankName)
             .AddBool("IS_CONTACTLESS", "IC", f.IsContactless);
     }
@@ -198,7 +198,7 @@ public class CardDashboardRepository : ICardDashboardRepository
 
         var sql = $@"
             SELECT
-                {categoryCol}                                               AS Category,
+                TRIM({categoryCol})                                         AS Category,
                 SUM(TOTAL_AMOUNT)                                           AS TotalAmount,
                 SUM(TOTAL_TX_COUNT)                                         AS TotalTxCount,
                 MAX(MAX_AMOUNT)                                             AS MaxAmount,
@@ -210,7 +210,7 @@ public class CardDashboardRepository : ICardDashboardRepository
                     / NULLIF(SUM(SUM(TOTAL_TX_COUNT)) OVER (), 0), 2)       AS TxCountPct
             FROM MV_CARD_DASHBOARD
             {fb.WhereClause}
-            GROUP BY {categoryCol}
+            GROUP BY TRIM({categoryCol})
             ORDER BY TotalAmount DESC";
 
         var rows = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
@@ -330,8 +330,10 @@ public class CardDashboardRepository : ICardDashboardRepository
                 ct)).ToList();
 
             List<string> Pick(string key) => rows
-                .Where(r => r.Col_Key == key && r.Col_Val is not null)
-                .Select(r => r.Col_Val!)
+                .Where(r => r.Col_Key == key && !string.IsNullOrWhiteSpace(r.Col_Val))
+                .Select(r => r.Col_Val!.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             var response = new FilterLookupResponse

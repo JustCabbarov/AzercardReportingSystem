@@ -26,8 +26,8 @@ namespace RMS.Presentation.Controllers.Oracle
         // GET api/devices/summary?dateFrom=2003-01-01&dateTo=2004-01-01&bankNames=ABC&bankNames=XYZ
         [HttpGet("summary")]
         public async Task<IActionResult> GetSummary(
-            [FromQuery] DateTime dateFrom,
-            [FromQuery] DateTime dateTo,
+            [FromQuery] DateTime? dateFrom,
+            [FromQuery] DateTime? dateTo,
             [FromQuery] List<string>? bankNames,
             [FromQuery] List<string>? regionNames,
             [FromQuery] List<string>? mccNames,
@@ -42,8 +42,8 @@ namespace RMS.Presentation.Controllers.Oracle
         // GET api/devices/share?dateFrom=2003-01-01&dateTo=2004-01-01&dimension=bank_name&bankNames=ABB&bankNames=Kapital
         [HttpGet("share")]
         public async Task<IActionResult> GetShare(
-      [FromQuery] DateTime dateFrom,
-      [FromQuery] DateTime dateTo,
+      [FromQuery] DateTime? dateFrom,
+      [FromQuery] DateTime? dateTo,
       [FromQuery] string? dimension,
       [FromQuery] List<string>? bankNames,
       [FromQuery] List<string>? regionNames,
@@ -63,8 +63,8 @@ namespace RMS.Presentation.Controllers.Oracle
         // GET api/devices/mom-comparison?dateFrom=2003-01-01&dateTo=2004-01-01&bankNames=ABC&bankNames=XYZ
         [HttpGet("mom-comparison")]
         public async Task<IActionResult> GetMomComparison(
-            [FromQuery] DateTime dateFrom,
-            [FromQuery] DateTime dateTo,
+            [FromQuery] DateTime? dateFrom,
+            [FromQuery] DateTime? dateTo,
             [FromQuery] List<string>? bankNames,
             [FromQuery] List<string>? regionNames,
             [FromQuery] List<string>? mccNames,
@@ -79,8 +79,8 @@ namespace RMS.Presentation.Controllers.Oracle
         // GET api/devices/trend?dateFrom=2003-01-01&dateTo=2004-01-01&dimension=bank_name&dimensionValues=ABB&dimensionValues=Kapital
         [HttpGet("trend")]
         public async Task<IActionResult> GetTrend(
-            [FromQuery] DateTime dateFrom,
-            [FromQuery] DateTime dateTo,
+            [FromQuery] DateTime? dateFrom,
+            [FromQuery] DateTime? dateTo,
             [FromQuery] string? dimension,
             [FromQuery] List<string>? dimensionValues,
             [FromQuery] List<string>? bankNames,
@@ -106,8 +106,8 @@ namespace RMS.Presentation.Controllers.Oracle
         // GET api/devices/xy-analysis?dateFrom=2003-01-01&dateTo=2004-01-01&xDimension=bank_name&yDimension=region_name
         [HttpGet("xy-analysis")]
         public async Task<IActionResult> GetXyAnalysis(
-            [FromQuery] DateTime dateFrom,
-            [FromQuery] DateTime dateTo,
+            [FromQuery] DateTime? dateFrom,
+            [FromQuery] DateTime? dateTo,
             [FromQuery] string xDimension,
             [FromQuery] string yDimension,
             [FromQuery] List<string>? bankNames,
@@ -133,8 +133,8 @@ namespace RMS.Presentation.Controllers.Oracle
         // GET api/devices/total?dateFrom=2003-01-01&dateTo=2004-01-01&bankNames=ABC&bankNames=XYZ
         [HttpGet("total")]
         public async Task<IActionResult> GetTotal(
-            [FromQuery] DateTime dateFrom,
-            [FromQuery] DateTime dateTo,
+            [FromQuery] DateTime? dateFrom,
+            [FromQuery] DateTime? dateTo,
             [FromQuery] List<string>? bankNames,
             [FromQuery] List<string>? regionNames,
             [FromQuery] List<string>? mccNames,
