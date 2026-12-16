@@ -223,8 +223,6 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
             .Select(m => BuildLastNCompletedMonthsRange(m, todayBaku, acqMaxDate))
             .Distinct()
             .ToArray();
-        var acqRange = acqPresetRanges.FirstOrDefault(r => r.DateFrom == BuildLast12CompletedMonthsRange(todayBaku, acqMaxDate).DateFrom)
-            ?? BuildLast12CompletedMonthsRange(todayBaku, acqMaxDate);
         var cardRange = !string.IsNullOrWhiteSpace(cardMaxMonth)
             ? BuildLast12CompletedMonthsRange(todayBaku, cardMaxMonth)
             : cal;
