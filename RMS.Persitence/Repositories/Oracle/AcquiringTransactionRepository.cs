@@ -80,7 +80,7 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddList($"{alias}.trans_group", "TransGroups", f.TransGroups)
                 .AddList($"{alias}.operation_type", "OpTypes", f.OperationTypes)
                 .AddList($"{alias}.token_status", "TokenStat", f.TokenStatuses)
-                .AddList($"TO_CHAR({alias}.mcc)", "Mcc", f.Mccs)
+                .AddList($"CAST(SUBSTR(TO_CHAR({alias}.mcc), 1, 40) AS VARCHAR2(40 BYTE))", "Mcc", f.Mccs)
                 .AddList($"{alias}.is_acquiring_category", "AcqCat", f.AcquiringCategories)
                 .AddList($"{alias}.target_bank_name", "TgtBank", f.TargetBankNames)
                 .AddList($"{alias}.source_bank_name", "SrcBank", f.SourceBankNames)

@@ -39,12 +39,12 @@ namespace RMS.Persitence.Repositories.Oracle
         }
 
         /// <summary>
-        /// Case-insensitive və boşluqdan təmizlənmiş string bərabərliyi üçün.
+        /// Case-insensitive və boşluqdan təmizlənmiş string bərabərliyi üçün (200 CHAR məhdudu ilə ORA-01450 qorumalı FBI uyğun).
         /// </summary>
         public FilterBuilder AddNormalizedString(string column, string paramName, string? value)
         {
             if (string.IsNullOrWhiteSpace(value)) return this;
-            _conditions.Add($"UPPER(TRIM({column})) = UPPER(:{paramName})");
+            _conditions.Add($"CAST(SUBSTR(UPPER(TRIM({column})), 1, 200) AS VARCHAR2(200 CHAR)) = UPPER(:{paramName})");
             _param.Add(paramName, value.Trim());
             return this;
         }
@@ -92,7 +92,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
             if (cleaned.Count == 0) return this;
 
-            AddChunkedInClause($"UPPER(TRIM({column}))", paramName, cleaned);
+            AddChunkedInClause($"CAST(SUBSTR(UPPER(TRIM({column})), 1, 200) AS VARCHAR2(200 CHAR))", paramName, cleaned);
             return this;
         }
 
