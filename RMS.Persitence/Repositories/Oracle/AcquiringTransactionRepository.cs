@@ -619,6 +619,43 @@ namespace RMS.Persitence.Repositories.Oracle
             );
         }
 
+        public async Task<List<AcquiringMonthlyTrendRawRow>> GetMonthlyTrendRawAsync(
+            AcquiringTrendRequest r,
+            DateTime? effectiveFromDate,
+            DateTime? effectiveToDate,
+            CancellationToken ct = default)
+        {
+            var isTotal = IsTotalDimension(r.Dimension);
+            var dim = isTotal ? null : SafeDim(r.Dimension);
+            var filter = BuildDimensionFilter(r)
+                .AddTimestampRange("m.report_date", "FromDate", "ToDate", effectiveFromDate, effectiveToDate);
+
+            if (!isTotal && r.DimValues?.Count > 0)
+                filter.AddList($"m.{dim}", "DimValues", r.DimValues);
+
+            var selectDim = isTotal ? "'Total'" : dim!;
+            var groupByClause = isTotal ? "period_month" : $"{dim}, period_month";
+            var orderByClause = isTotal ? "period_month" : $"{dim}, period_month";
+
+            var sql = $"""
+            SELECT
+                {selectDim}            AS series_label,
+                period_month           AS period,
+                SUM(local_amount)      AS local_amount,
+                SUM(transaction_count) AS tx_count
+            FROM mv_acquiring_device_transaction m
+            {filter.WhereClause}
+            GROUP BY {groupByClause}
+            ORDER BY {orderByClause}
+            """;
+
+            return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<AcquiringMonthlyTrendRawRow>(new CommandDefinition(
+                    sql, filter.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
+        }
+
         private record AcqTrendWithHistoryDbRow
         {
             public string? Series_Label { get; set; }
@@ -705,10 +742,9 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         // DASHBOARD — tək-keçidli GROUPING SETS sorğusu (6 ayrı skan əvəzinə)
         // ─────────────────────────────────────────────
-        public async Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
+        public async Task<List<AcquiringDashboardRawRow>> GetDashboardRawRowsAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
             var filter = BuildCommonFilter(f);
-            var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
 
             const string groupingSqlTemplate = """
                 SELECT
@@ -741,6 +777,17 @@ namespace RMS.Persitence.Repositories.Oracle
 
             var mainSql = string.Format(groupingSqlTemplate, filter.WhereClause);
 
+            return (await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                _connStr,
+                db => db.QueryAsync<AcquiringDashboardRawRow>(new CommandDefinition(
+                    mainSql, filter.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
+                ct)).ToList();
+        }
+
+        public async Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
+        {
+            var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
+
             Task<List<DeviceSummaryRow>>? allDevicesSummaryTask = null;
             if (f.AcquiringDeviceTypes is { Count: > 0 })
             {
@@ -765,18 +812,14 @@ namespace RMS.Persitence.Repositories.Oracle
                 allDevicesSummaryTask = GetDeviceSummaryAsync(noDeviceFilter, ct);
             }
 
-            var mainTask = OracleConnectionFactory.ExecuteReadWithRetryAsync(
-                _connStr,
-                db => db.QueryAsync<DashboardAggRow>(new CommandDefinition(
-                    mainSql, filter.Parameters, commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds, cancellationToken: ct)),
-                ct);
+            var mainTask = GetDashboardRawRowsAsync(f, ct);
 
             if (allDevicesSummaryTask is not null)
                 await Task.WhenAll(mainTask, allDevicesSummaryTask);
             else
                 await mainTask;
 
-            var rows = (await mainTask).ToList();
+            var rows = await mainTask;
             var unitDivisor = GetDivisor(f.AmountUnit);
 
             List<(string Label, decimal Val, long Cnt)> BuildBucket(string key, bool skipNullLabel = false)

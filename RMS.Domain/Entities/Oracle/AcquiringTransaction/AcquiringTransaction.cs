@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -138,6 +138,20 @@ namespace RMS.Domain.Entities.Oracle.AcquiringTransaction
         public List<BankItem> TargetBankChart { get; set; } = new();
     }
 
+    public sealed class AcquiringDashboardRawRow
+    {
+        public string Group_Key { get; set; } = "";
+        public string? Label { get; set; }
+        public decimal Local_Amount { get; set; }
+        public long Tx_Count { get; set; }
+    }
 
+    public sealed class AcquiringMonthlyTrendRawRow
+    {
+        public string? Series_Label { get; set; }
+        public DateTime Period { get; set; }
+        public decimal Local_Amount { get; set; }
+        public long Tx_Count { get; set; }
+    }
 
 }

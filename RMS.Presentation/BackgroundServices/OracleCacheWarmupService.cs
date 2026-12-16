@@ -36,6 +36,12 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
         "/api/WorldMap/filter-options"
     ];
 
+    // Presets 2y, 1y, 6m, 3m only (3y and "all" intentionally excluded).
+    private static readonly int[] AcquiringPresetMonths = [24, 12, 6, 3];
+    private static readonly string[] AcquiringCategories = ["Turnover", "Count", "Average"];
+    private static readonly string[] AcquiringTrendGranularities = ["Month", "Quarter", "Year"];
+    private static readonly string[] DefaultAcquiringDeviceTypes = ["POS", "ATM", "ECOM", "C2C", "UFX"];
+
     private readonly IServiceProvider _services;
     private readonly IOutputCacheStore _outputCacheStore;
     private readonly IInMemoryCacheService _memoryCache;
@@ -174,6 +180,7 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
 
         // Phase 1: Lookups + dynamic max-date hints
         string? acqMaxDate = null;
+        string[] acqDeviceTypes = DefaultAcquiringDeviceTypes;
         string? cardMaxMonth = null;
         string? devicesReportMonth = null;
 
@@ -188,7 +195,12 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
                     Interlocked.Increment(ref warmed);
 
                     if (route.Equals("/api/AcquiringDevice/filter-options", StringComparison.OrdinalIgnoreCase))
+                    {
                         acqMaxDate = TryExtractJsonStringProperty(body, "maxDate");
+                        var extractedTypes = TryExtractJsonStringArrayProperty(body, "acquiringDeviceTypes");
+                        if (extractedTypes.Length > 0)
+                            acqDeviceTypes = extractedTypes;
+                    }
                     else if (route.Equals("/api/cards/filter-options", StringComparison.OrdinalIgnoreCase))
                         cardMaxMonth = TryExtractJsonStringProperty(body, "maxMonth");
                     else if (route.Equals("/api/devices/latest-month", StringComparison.OrdinalIgnoreCase))
@@ -207,9 +219,12 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
         var todayBaku = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, _timeZone).Date;
         var cal = BuildLast12CompletedMonthsRange(todayBaku);
 
-        var acqRange = !string.IsNullOrWhiteSpace(acqMaxDate)
-            ? BuildLast12CompletedMonthsRange(todayBaku, acqMaxDate)
-            : cal;
+        var acqPresetRanges = AcquiringPresetMonths
+            .Select(m => BuildLastNCompletedMonthsRange(m, todayBaku, acqMaxDate))
+            .Distinct()
+            .ToArray();
+        var acqRange = acqPresetRanges.FirstOrDefault(r => r.DateFrom == BuildLast12CompletedMonthsRange(todayBaku, acqMaxDate).DateFrom)
+            ?? BuildLast12CompletedMonthsRange(todayBaku, acqMaxDate);
         var cardRange = !string.IsNullOrWhiteSpace(cardMaxMonth)
             ? BuildLast12CompletedMonthsRange(todayBaku, cardMaxMonth)
             : cal;
@@ -225,8 +240,8 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
             $"/api/SectorSpend/filter?startDate={cal.DateFrom}&endDate={cal.DateTo}"
         };
 
-        var acqRanges = new[] { cal, acqRange }.Distinct().ToArray();
-        foreach (var r in acqRanges)
+        var acqUnfilteredPhase2Ranges = new[] { cal }.Concat(acqPresetRanges).Distinct().ToArray();
+        foreach (var r in acqUnfilteredPhase2Ranges)
         {
             phase2Routes.Add($"/api/AcquiringDevice/dashboard?FromDate={r.DateFrom}T00:00:00&ToDate={r.DateTo}T00:00:00&Category=Turnover&AmountUnit=Min");
             phase2Routes.Add($"/api/AcquiringDevice/trend?Dimension=total&Granularity=Month&FromDate={r.DateFrom}T00:00:00&ToDate={r.DateTo}T00:00:00&Category=Turnover&AmountUnit=Min");
@@ -305,9 +320,85 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
 
         await Task.WhenAll(phase3Tasks);
 
+        // Phase 4A: Acquiring per-device base warmups (1 trend 2y + 4 preset dashboards per device, concurrency 3)
+        // Warms each device's 25-month raw trend cache & per-range raw dashboard cache without stampede.
+        var phase4ARoutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var firstAcqPreset = acqPresetRanges.FirstOrDefault();
+        foreach (var dev in acqDeviceTypes)
+        {
+            var devSuffix = $"&AcquiringDeviceTypes={Uri.EscapeDataString(dev)}";
+            if (!string.IsNullOrEmpty(firstAcqPreset.DateFrom))
+                phase4ARoutes.Add($"/api/AcquiringDevice/trend?Dimension=total&Granularity=Month&FromDate={firstAcqPreset.DateFrom}T00:00:00&ToDate={firstAcqPreset.DateTo}T00:00:00&Category=Turnover&AmountUnit=Min{devSuffix}");
+
+            foreach (var r in acqPresetRanges)
+                phase4ARoutes.Add($"/api/AcquiringDevice/dashboard?FromDate={r.DateFrom}T00:00:00&ToDate={r.DateTo}T00:00:00&Category=Turnover&AmountUnit=Min{devSuffix}");
+        }
+
+        var phase4ATasks = phase4ARoutes.Select(async route =>
+        {
+            await concurrency.WaitAsync(ct);
+            try
+            {
+                var body = await GetRouteBodyAsync(http, route, ct);
+                if (body is not null)
+                    Interlocked.Increment(ref warmed);
+            }
+            finally
+            {
+                concurrency.Release();
+            }
+        });
+
+        await Task.WhenAll(phase4ATasks);
+
+        // Phase 4B: In-memory projections across Categories (Turnover/Count/Average) and Granularities (Month/Quarter/Year)
+        // Hits raw caches populated in Phase 2 & Phase 4A (0 Oracle scans) and stores OutputCache entries.
+        var phase4BRoutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var deviceSuffixes = new[] { "" }
+            .Concat(acqDeviceTypes.Select(d => $"&AcquiringDeviceTypes={Uri.EscapeDataString(d)}"))
+            .ToArray();
+
+        foreach (var devSuffix in deviceSuffixes)
+        {
+            foreach (var r in acqPresetRanges)
+            {
+                foreach (var cat in AcquiringCategories)
+                {
+                    var dashRoute = $"/api/AcquiringDevice/dashboard?FromDate={r.DateFrom}T00:00:00&ToDate={r.DateTo}T00:00:00&Category={cat}&AmountUnit=Min{devSuffix}";
+                    if (!phase2Routes.Contains(dashRoute) && !phase4ARoutes.Contains(dashRoute))
+                        phase4BRoutes.Add(dashRoute);
+
+                    foreach (var gran in AcquiringTrendGranularities)
+                    {
+                        var trendRoute = $"/api/AcquiringDevice/trend?Dimension=total&Granularity={gran}&FromDate={r.DateFrom}T00:00:00&ToDate={r.DateTo}T00:00:00&Category={cat}&AmountUnit=Min{devSuffix}";
+                        if (!phase2Routes.Contains(trendRoute) && !phase4ARoutes.Contains(trendRoute))
+                            phase4BRoutes.Add(trendRoute);
+                    }
+                }
+            }
+        }
+
+        using var projectionConcurrency = new SemaphoreSlim(6, 6);
+        var phase4BTasks = phase4BRoutes.Select(async route =>
+        {
+            await projectionConcurrency.WaitAsync(ct);
+            try
+            {
+                var body = await GetRouteBodyAsync(http, route, ct);
+                if (body is not null)
+                    Interlocked.Increment(ref warmed);
+            }
+            finally
+            {
+                projectionConcurrency.Release();
+            }
+        });
+
+        await Task.WhenAll(phase4BTasks);
+
         sw.Stop();
 
-        var totalRoutes = Phase1LookupRoutes.Length + phase2Routes.Count + phase3Routes.Count;
+        var totalRoutes = Phase1LookupRoutes.Length + phase2Routes.Count + phase3Routes.Count + phase4ARoutes.Count + phase4BRoutes.Count;
         _stats.RecordWarmup(warmed, sw.ElapsedMilliseconds);
         _logger.LogInformation(
             "In-memory cache warmup tamamlandı: {Warmed}/{Total} endpoint, {ElapsedMs} ms",
@@ -379,6 +470,13 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
     /// so warmup URLs match OutputCache query keys verbatim.
     /// </summary>
     private static DateRangePair BuildLast12CompletedMonthsRange(DateTime referenceLocalDate, string? latestHint = null)
+        => BuildLastNCompletedMonthsRange(12, referenceLocalDate, latestHint);
+
+    /// <summary>
+    /// Mirrors frontend getLastNCompletedMonthsRange (Azercard/src/utils/default-date-range.ts)
+    /// so warmup URLs match OutputCache query keys verbatim.
+    /// </summary>
+    private static DateRangePair BuildLastNCompletedMonthsRange(int months, DateTime referenceLocalDate, string? latestHint = null)
     {
         int endYear;
         int endMonth;
@@ -402,8 +500,9 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
             endMonth = prev.Month;
         }
 
+        var safeMonths = Math.Max(1, months);
         var endMonthStart = new DateTime(endYear, endMonth, 1);
-        var startMonth = endMonthStart.AddMonths(-11);
+        var startMonth = endMonthStart.AddMonths(-(safeMonths - 1));
         var endDay = new DateTime(endYear, endMonth, DateTime.DaysInMonth(endYear, endMonth));
 
         return new DateRangePair(
@@ -411,6 +510,36 @@ public sealed partial class OracleCacheWarmupService : BackgroundService
             DateTo: endDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             StartMonthIso: startMonth.ToString("yyyy-MM-01'T'00:00:00", CultureInfo.InvariantCulture),
             EndMonthIso: endMonthStart.ToString("yyyy-MM-01'T'00:00:00", CultureInfo.InvariantCulture));
+    }
+
+    private static string[] TryExtractJsonStringArrayProperty(string json, string propName)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return [];
+
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name.Equals(propName, StringComparison.OrdinalIgnoreCase) &&
+                    prop.Value.ValueKind == JsonValueKind.Array)
+                {
+                    return prop.Value.EnumerateArray()
+                        .Where(x => x.ValueKind == JsonValueKind.String)
+                        .Select(x => x.GetString()?.Trim())
+                        .Where(s => !string.IsNullOrEmpty(s))
+                        .Select(s => s!)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                }
+            }
+            return [];
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     private static string? TryExtractJsonStringProperty(string json, string propName)
