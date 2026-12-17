@@ -77,14 +77,14 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddString("SOURCE_COUNTRY_CATEGORY = :CountryCategory", "CountryCategory", sourceCountryCategory)
                 .AddString("TRIM(TO_CHAR(IS_ACQUIRING)) = :IsAcquiring", "IsAcquiring", isAcquiring?.ToString())
                 .AddString("TRIM(TO_CHAR(IS_ISSUING)) = :IsIssuing", "IsIssuing", effectiveIsIssuing?.ToString())
-                .AddMonth("REPORT_MONTH", "Month", month);
+                .AddDateMonth("REPORT_MONTH", "Month", month);
 
             if (startDate is not null)
-                filter.Add("REPORT_MONTH >= TRUNC(:StartDate, 'MM')", "StartDate",
+                filter.AddDate("REPORT_MONTH >= TRUNC(:StartDate, 'MM')", "StartDate",
                     new DateTime(startDate.Value.Year, startDate.Value.Month, 1));
 
             if (endDate is not null)
-                filter.Add("REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
+                filter.AddDate("REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
                     new DateTime(endDate.Value.Year, endDate.Value.Month, 1));
 
             if (pageReq is not null && month is null && startDate is null && endDate is null)

@@ -99,7 +99,7 @@ namespace RMS.Persitence.Repositories.Oracle
             var filter = new FilterBuilder()
                 .AddString("BANK_NAME = :BankName", "BankName", bankName)
                 .AddString("REGION_NAME_CLEAN = :Region", "Region", regionNameClean)
-                .AddMonth("REPORT_MONTH", "Month", month);
+                .AddDateMonth("REPORT_MONTH", "Month", month);
 
             if (month is null)
                 filter.AddRaw($"REPORT_MONTH = {LatestNonEmptyBenchmarkMonthSubquery}");
@@ -136,7 +136,7 @@ namespace RMS.Persitence.Repositories.Oracle
         {
             var filter = new FilterBuilder()
                 .Add("REGION_NAME_CLEAN = :Region", "Region", regionNameClean)
-                .AddMonth("REPORT_MONTH", "Month", month);
+                .AddDateMonth("REPORT_MONTH", "Month", month);
 
             var allSql = $"""
                 {NormalizedCellCte}
@@ -184,15 +184,15 @@ namespace RMS.Persitence.Repositories.Oracle
             CancellationToken ct = default)
         {
             var dateFilter = new FilterBuilder()
-                .AddMonth("b.REPORT_MONTH", "Month",
+                .AddDateMonth("b.REPORT_MONTH", "Month",
                     f.ReportMonth == default ? null : (DateTime?)f.ReportMonth);
 
             if (f.StartDate is not null)
-                dateFilter.Add("b.REPORT_MONTH >= TRUNC(:StartDate, 'MM')", "StartDate",
+                dateFilter.AddDate("b.REPORT_MONTH >= TRUNC(:StartDate, 'MM')", "StartDate",
                     new DateTime(f.StartDate.Value.Year, f.StartDate.Value.Month, 1));
 
             if (f.EndDate is not null)
-                dateFilter.Add("b.REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
+                dateFilter.AddDate("b.REPORT_MONTH <= TRUNC(:EndDate, 'MM')", "EndDate",
                     new DateTime(f.EndDate.Value.Year, f.EndDate.Value.Month, 1));
 
             var dimFilter = new FilterBuilder()

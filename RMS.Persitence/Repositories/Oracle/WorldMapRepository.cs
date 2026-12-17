@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data;
 using Dapper;
 using Microsoft.Extensions.Configuration;
 using Oracle.ManagedDataAccess.Client;
@@ -57,15 +58,15 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddString("w.TOKEN_STATUS = :TokenStatus", "TokenStatus", f.TokenStatus)
                 .AddBool("w.IS_ISSUING", "IsIssuing", f.IsIssuing)
                 .AddBool("w.IS_ACQUIRING", "IsAcquiring", f.IsAcquiring)
-                .AddMonth("w.REPORT_MONTH", "Month",
+                .AddDateMonth("w.REPORT_MONTH", "Month",
                     f.ReportMonth == default ? null : f.ReportMonth);
 
             if (f.StartDate is not null)
-                fb.Add("w.REPORT_MONTH >= :StartDate", "StartDate",
+                fb.AddDate("w.REPORT_MONTH >= :StartDate", "StartDate",
                     new DateTime(f.StartDate.Value.Year, f.StartDate.Value.Month, 1));
 
             if (f.EndDate is not null)
-                fb.Add("w.REPORT_MONTH <= :EndDate", "EndDate",
+                fb.AddDate("w.REPORT_MONTH <= :EndDate", "EndDate",
                     new DateTime(f.EndDate.Value.Year, f.EndDate.Value.Month, 1));
 
             return fb;
@@ -406,10 +407,11 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public Task<IEnumerable<WorldMapTransaction>> GetByMonthAsync(
             DateTime month, CancellationToken ct = default)
-            => QueryAggregatedAsync(
-                "w.REPORT_MONTH = :Month",
-                new { Month = new DateTime(month.Year, month.Month, 1) },
-                ct);
+        {
+            var dp = new DynamicParameters();
+            dp.Add("Month", new DateTime(month.Year, month.Month, 1), DbType.Date);
+            return QueryAggregatedAsync("w.REPORT_MONTH = :Month", dp, ct);
+        }
 
         public Task<IEnumerable<WorldMapTransaction>> GetBySourceCountryAsync(
             string country, CancellationToken ct = default)
@@ -434,10 +436,15 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public Task<IEnumerable<WorldMapTransaction>> GetByBankAndMonthAsync(
             string bankName, DateTime month, CancellationToken ct = default)
-            => QueryAggregatedAsync(
+        {
+            var dp = new DynamicParameters();
+            dp.Add("BankName", bankName);
+            dp.Add("Month", new DateTime(month.Year, month.Month, 1), DbType.Date);
+            return QueryAggregatedAsync(
                 $"w.{EffectiveTargetBankCol} = :BankName AND w.REPORT_MONTH = :Month",
-                new { BankName = bankName, Month = new DateTime(month.Year, month.Month, 1) },
+                dp,
                 ct);
+        }
 
         private sealed class DistinctColRow
         {

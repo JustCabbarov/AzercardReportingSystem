@@ -66,15 +66,15 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddString("m.TARGET_BANK_NAME      = :TargetBankName", "TargetBankName", f.TargetBankName)
                 .AddString("m.SOURCE_BANK_NAME      = :SourceBankName", "SourceBankName", f.SourceBankName)
                 .AddString("m.PAYMENT_SYSTEM        = :PaymentSystem", "PaymentSystem", f.PaymentSystem)
-                .AddMonth("m.REPORT_MONTH", "Month",
+                .AddDateMonth("m.REPORT_MONTH", "Month",
                     f.ReportMonth == default ? null : f.ReportMonth);
 
             if (f.StartDate is not null)
-                fb.Add("m.REPORT_MONTH >= :StartDate", "StartDate",
+                fb.AddDate("m.REPORT_MONTH >= :StartDate", "StartDate",
                     new DateTime(f.StartDate.Value.Year, f.StartDate.Value.Month, 1));
 
             if (f.EndDate is not null)
-                fb.Add("m.REPORT_MONTH <= :EndDate", "EndDate",
+                fb.AddDate("m.REPORT_MONTH <= :EndDate", "EndDate",
                     new DateTime(f.EndDate.Value.Year, f.EndDate.Value.Month, 1));
 
             return fb;
@@ -491,7 +491,7 @@ namespace RMS.Persitence.Repositories.Oracle
         {
             var rawFilter = new FilterBuilder()
                 .AddString("m.BANK_NAME = :BankName", "BankName", bankName)
-                .AddMonth("m.REPORT_MONTH", "Month", month);
+                .AddDateMonth("m.REPORT_MONTH", "Month", month);
 
             var hasSourceCity = !string.IsNullOrWhiteSpace(sourceCity);
             var allParams = new DynamicParameters(rawFilter.Parameters);

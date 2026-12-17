@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Data;
 using Dapper;
 
 namespace RMS.Persitence.Repositories.Oracle
@@ -119,6 +120,29 @@ namespace RMS.Persitence.Repositories.Oracle
         }
 
         /// <summary>
+        /// Oracle DATE sütununa yalnız tarix hissəsi (00:00:00) ilə DbType.Date parametri əlavə edir.
+        /// </summary>
+        public FilterBuilder AddDate(string condition, string paramName, DateTime? value)
+        {
+            if (value is null) return this;
+            _conditions.Add(condition);
+            _param.Add(paramName, value.Value.Date, DbType.Date);
+            return this;
+        }
+
+        /// <summary>
+        /// Oracle DATE ay sütunu üçün DbType.Date parametri əlavə edir (ayın 1-i 00:00:00).
+        /// </summary>
+        public FilterBuilder AddDateMonth(string column, string paramName, DateTime? value)
+        {
+            if (value is null) return this;
+            var monthStart = new DateTime(value.Value.Year, value.Value.Month, 1);
+            _conditions.Add($"{column} = :{paramName}");
+            _param.Add(paramName, monthStart, DbType.Date);
+            return this;
+        }
+
+        /// <summary>
         /// Ay əsaslı tarix filteri üçün — MV-lərdə ay sütunları artıq TRUNC(..., 'MM') olduğu üçün
         /// indeksin işləməsi məqsədilə sütuna TRUNC tətbiq edilmir.
         /// </summary>
@@ -171,12 +195,12 @@ namespace RMS.Persitence.Repositories.Oracle
             if (from is not null)
             {
                 _conditions.Add($"{column} >= :{fromParam}");
-                _param.Add(fromParam, from.Value.Date);
+                _param.Add(fromParam, from.Value.Date, DbType.Date);
             }
             if (to is not null)
             {
                 _conditions.Add($"{column} < :{toParam}");
-                _param.Add(toParam, to.Value.Date.AddDays(1));
+                _param.Add(toParam, to.Value.Date.AddDays(1), DbType.Date);
             }
             return this;
         }
@@ -192,12 +216,12 @@ namespace RMS.Persitence.Repositories.Oracle
             if (from is not null)
             {
                 _conditions.Add($"{column} >= :{fromParam}");
-                _param.Add(fromParam, normalizePeriodStart(from.Value.Date));
+                _param.Add(fromParam, normalizePeriodStart(from.Value.Date), DbType.Date);
             }
             if (to is not null)
             {
                 _conditions.Add($"{column} <= :{toParam}");
-                _param.Add(toParam, normalizePeriodStart(to.Value.Date));
+                _param.Add(toParam, normalizePeriodStart(to.Value.Date), DbType.Date);
             }
             return this;
         }

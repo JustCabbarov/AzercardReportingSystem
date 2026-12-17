@@ -5,6 +5,7 @@ using RMS.Domain.Entities.Oracle.AcquiringTransaction;
 using RMS.Domain.Repositories.Oracle;
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -530,25 +531,25 @@ namespace RMS.Persitence.Repositories.Oracle
             var dp = new DynamicParameters(unionFilter.Parameters);
             var histFrom = historyStart.Date;
             var histToExcl = historyEnd.Date.AddDays(1);
-            dp.Add("HistFromDate", histFrom);
-            dp.Add("HistToDate", histToExcl);
+            dp.Add("HistFromDate", histFrom, DbType.Date);
+            dp.Add("HistToDate", histToExcl, DbType.Date);
 
             if (r.FromDate is not null)
             {
                 var reqFrom = r.FromDate.Value.Date;
                 var unionFrom = reqFrom < histFrom ? reqFrom : histFrom;
-                unionFilter.Add("m.report_date >= :UnionFromDate", "UnionFromDate", unionFrom);
-                dp.Add("UnionFromDate", unionFrom);
-                dp.Add("ReqFromDate", reqFrom);
+                unionFilter.AddDate("m.report_date >= :UnionFromDate", "UnionFromDate", unionFrom);
+                dp.Add("UnionFromDate", unionFrom, DbType.Date);
+                dp.Add("ReqFromDate", reqFrom, DbType.Date);
             }
 
             if (r.ToDate is not null)
             {
                 var reqToExcl = r.ToDate.Value.Date.AddDays(1);
                 var unionTo = reqToExcl > histToExcl ? reqToExcl : histToExcl;
-                unionFilter.Add("m.report_date < :UnionToDate", "UnionToDate", unionTo);
-                dp.Add("UnionToDate", unionTo);
-                dp.Add("ReqToDate", reqToExcl);
+                unionFilter.AddDate("m.report_date < :UnionToDate", "UnionToDate", unionTo);
+                dp.Add("UnionToDate", unionTo, DbType.Date);
+                dp.Add("ReqToDate", reqToExcl, DbType.Date);
             }
 
             var reqConds = new List<string>();
