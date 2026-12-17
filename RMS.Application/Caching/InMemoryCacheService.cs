@@ -8,15 +8,18 @@ namespace RMS.Application.Caching;
 public sealed class InMemoryCacheService : IInMemoryCacheService
 {
     private static readonly TimeSpan DefaultTtl = TimeSpan.FromHours(20);
-    // Lock wait (10s) + factory timeout (95s) = 105s worst case < nginx proxy_read_timeout (120s),
-    // leaving a 15s safety margin for serialization and compression.
-    private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan FactoryTimeout = TimeSpan.FromSeconds(95);
 
+    private sealed class RefCountedLock
+    {
+        public readonly SemaphoreSlim Semaphore = new(1, 1);
+        public int RefCount;
+    }
+
     private readonly IMemoryCache _cache;
-    private readonly ILogger<InMemoryCacheService>? _logger;
     private readonly ConcurrentDictionary<string, byte> _keys = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _locksGate = new();
+    private readonly Dictionary<string, RefCountedLock> _locks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentBag<Action> _clearHooks = new();
 
     private long _hits;
@@ -31,7 +34,6 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
         ILogger<InMemoryCacheService>? logger = null)
     {
         _cache = cache;
-        _logger = logger;
         var raw = configuration?["CACHE_ENABLED"]
             ?? Environment.GetEnvironmentVariable("CACHE_ENABLED")
             ?? configuration?["InMemoryCache:Enabled"];
@@ -66,25 +68,17 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
             return cached;
         }
 
-        var keyLock = _locks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        var acquired = await keyLock.WaitAsync(LockWaitTimeout, ct);
+        var lockEntry = RentLock(key);
+        var acquired = false;
         try
         {
+            await lockEntry.Semaphore.WaitAsync(ct);
+            acquired = true;
+
             if (_cache.TryGetValue(key, out cached) && cached is not null)
             {
                 Interlocked.Increment(ref _hits);
                 return cached;
-            }
-
-            if (!acquired)
-            {
-                // Deliberate fallback: if the lock holder is stuck (e.g. slow/stalled DB call),
-                // proceed unguarded instead of blocking/failing subsequent callers with 504.
-                // Stampede risk is bounded by CommandTimeout (90s), FactoryTimeout (95s), and MaxPoolSize (100).
-                _logger?.LogWarning(
-                    "InMemoryCache lock wait timed out after {TimeoutSeconds}s for key {CacheKey}; executing unguarded fallback.",
-                    LockWaitTimeout.TotalSeconds,
-                    key);
             }
 
             Interlocked.Increment(ref _misses);
@@ -111,8 +105,44 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
         finally
         {
             if (acquired)
-                keyLock.Release();
+                lockEntry.Semaphore.Release();
+
+            ReturnLock(key, lockEntry);
         }
+    }
+
+    private RefCountedLock RentLock(string key)
+    {
+        lock (_locksGate)
+        {
+            if (!_locks.TryGetValue(key, out var entry))
+            {
+                entry = new RefCountedLock();
+                _locks[key] = entry;
+            }
+
+            entry.RefCount++;
+            return entry;
+        }
+    }
+
+    private void ReturnLock(string key, RefCountedLock entry)
+    {
+        var shouldDispose = false;
+        lock (_locksGate)
+        {
+            entry.RefCount--;
+            if (entry.RefCount <= 0 &&
+                _locks.TryGetValue(key, out var current) &&
+                ReferenceEquals(current, entry))
+            {
+                _locks.Remove(key);
+                shouldDispose = true;
+            }
+        }
+
+        if (shouldDispose)
+            entry.Semaphore.Dispose();
     }
 
     public void Remove(string key)
