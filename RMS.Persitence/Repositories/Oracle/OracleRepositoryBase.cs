@@ -17,6 +17,67 @@ namespace RMS.Persitence.Repositories.Oracle
         // for lock wait (10s), transient read retry, and response serialization/compression.
         public const int DefaultCommandTimeoutSeconds = 90;
         public const int SlowSqlThresholdMs = 2000;
+        public const int DefaultMaxConcurrentQueries = 12;
+        public const int DefaultAcquiringParallelDegree = 4;
+
+        private static int _acquiringParallelDegree = ResolveIntConfig(
+            null,
+            "Oracle:AcquiringParallelDegree",
+            "ORACLE_ACQUIRING_PARALLEL_DEGREE",
+            DefaultAcquiringParallelDegree,
+            0,
+            16);
+
+        private static SemaphoreSlim? _queryConcurrencyGate = CreateConcurrencyGate(ResolveIntConfig(
+            null,
+            "Oracle:MaxConcurrentQueries",
+            "ORACLE_MAX_CONCURRENT_QUERIES",
+            DefaultMaxConcurrentQueries,
+            0,
+            100));
+
+        public static int AcquiringParallelDegree => Volatile.Read(ref _acquiringParallelDegree);
+
+        public static void Configure(IConfiguration configuration)
+        {
+            ArgumentNullException.ThrowIfNull(configuration);
+
+            var parallelDegree = ResolveIntConfig(
+                configuration,
+                "Oracle:AcquiringParallelDegree",
+                "ORACLE_ACQUIRING_PARALLEL_DEGREE",
+                DefaultAcquiringParallelDegree,
+                0,
+                16);
+            Volatile.Write(ref _acquiringParallelDegree, parallelDegree);
+
+            var maxConcurrent = ResolveIntConfig(
+                configuration,
+                "Oracle:MaxConcurrentQueries",
+                "ORACLE_MAX_CONCURRENT_QUERIES",
+                DefaultMaxConcurrentQueries,
+                0,
+                100);
+            Volatile.Write(ref _queryConcurrencyGate, CreateConcurrencyGate(maxConcurrent));
+        }
+
+        private static SemaphoreSlim? CreateConcurrencyGate(int maxConcurrent)
+            => maxConcurrent > 0 ? new SemaphoreSlim(maxConcurrent, maxConcurrent) : null;
+
+        private static int ResolveIntConfig(
+            IConfiguration? configuration,
+            string configKey,
+            string envKey,
+            int defaultValue,
+            int minValue,
+            int maxValue)
+        {
+            var raw = configuration?[configKey] ?? Environment.GetEnvironmentVariable(envKey);
+            if (!int.TryParse(raw, out var parsed))
+                return defaultValue;
+
+            return Math.Clamp(parsed, minValue, maxValue);
+        }
 
         /// <summary>
         /// Optional delegate wired by Presentation layer: (isWarning, message).
@@ -99,65 +160,76 @@ namespace RMS.Persitence.Repositories.Oracle
             var requestId = telemetry?.RequestId ?? "none";
             var operation = operationName ?? "OracleRead";
 
-            for (int attempt = 0; attempt < 2; attempt++)
+            var gate = Volatile.Read(ref _queryConcurrencyGate);
+            if (gate is not null)
+                await gate.WaitAsync(ct);
+
+            try
             {
-                using var conn = Create(rawConnectionString);
-                var sw = Stopwatch.StartNew();
-                try
+                for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    var result = await readAction(conn);
-                    sw.Stop();
-                    var elapsedMs = sw.ElapsedMilliseconds;
-                    telemetry?.RecordSql(elapsedMs, isRetry: attempt > 0);
-
-                    if (elapsedMs >= SlowSqlThresholdMs)
-                    {
-                        TelemetryLogger?.Invoke(
-                            true,
-                            $"Slow Oracle SQL: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, Attempt={attempt + 1}, RequestId={requestId}");
-                    }
-
-                    return result;
-                }
-                catch (OracleException ex) when (attempt == 0 && IsTransientConnectionError(ex) && !ct.IsCancellationRequested)
-                {
-                    sw.Stop();
-                    var elapsedMs = sw.ElapsedMilliseconds;
-                    telemetry?.RecordSql(elapsedMs, isRetry: false);
-
-                    TelemetryLogger?.Invoke(
-                        true,
-                        $"Transient Oracle error ORA-{ex.Number}, clearing pool and retrying once: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, RequestId={requestId}");
-
+                    using var conn = Create(rawConnectionString);
+                    var sw = Stopwatch.StartNew();
                     try
                     {
-                        OracleConnection.ClearPool(conn);
+                        var result = await readAction(conn);
+                        sw.Stop();
+                        var elapsedMs = sw.ElapsedMilliseconds;
+                        telemetry?.RecordSql(elapsedMs, isRetry: attempt > 0);
+
+                        if (elapsedMs >= SlowSqlThresholdMs)
+                        {
+                            TelemetryLogger?.Invoke(
+                                true,
+                                $"Slow Oracle SQL: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, Attempt={attempt + 1}, RequestId={requestId}");
+                        }
+
+                        return result;
                     }
-                    catch
+                    catch (OracleException ex) when (attempt == 0 && IsTransientConnectionError(ex) && !ct.IsCancellationRequested)
                     {
-                        // Ignore pool-clear errors and proceed with single retry on fresh connection.
+                        sw.Stop();
+                        var elapsedMs = sw.ElapsedMilliseconds;
+                        telemetry?.RecordSql(elapsedMs, isRetry: false);
+
+                        TelemetryLogger?.Invoke(
+                            true,
+                            $"Transient Oracle error ORA-{ex.Number}, clearing pool and retrying once: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, RequestId={requestId}");
+
+                        try
+                        {
+                            OracleConnection.ClearPool(conn);
+                        }
+                        catch
+                        {
+                            // Ignore pool-clear errors and proceed with single retry on fresh connection.
+                        }
+                    }
+                    catch (OracleException ex)
+                    {
+                        sw.Stop();
+                        var elapsedMs = sw.ElapsedMilliseconds;
+                        telemetry?.RecordSql(elapsedMs, isRetry: attempt > 0);
+
+                        TelemetryLogger?.Invoke(
+                            true,
+                            $"Oracle SQL failure ORA-{ex.Number}: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, Attempt={attempt + 1}, RequestId={requestId}, Message={ex.Message}");
+                        throw;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        sw.Stop();
+                        telemetry?.RecordSql(sw.ElapsedMilliseconds, isRetry: attempt > 0);
+                        throw;
                     }
                 }
-                catch (OracleException ex)
-                {
-                    sw.Stop();
-                    var elapsedMs = sw.ElapsedMilliseconds;
-                    telemetry?.RecordSql(elapsedMs, isRetry: attempt > 0);
 
-                    TelemetryLogger?.Invoke(
-                        true,
-                        $"Oracle SQL failure ORA-{ex.Number}: Operation={operation}, Endpoint={endpoint}, ElapsedMs={elapsedMs}, Attempt={attempt + 1}, RequestId={requestId}, Message={ex.Message}");
-                    throw;
-                }
-                catch (OperationCanceledException)
-                {
-                    sw.Stop();
-                    telemetry?.RecordSql(sw.ElapsedMilliseconds, isRetry: attempt > 0);
-                    throw;
-                }
+                throw new InvalidOperationException("Unreachable retry state.");
             }
-
-            throw new InvalidOperationException("Unreachable retry state.");
+            finally
+            {
+                gate?.Release();
+            }
         }
 
         private static bool ContainsKey(string connStr, string key) =>

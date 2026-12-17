@@ -55,6 +55,25 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
         return raw.Trim().ToLowerInvariant() is not ("false" or "0" or "off" or "no");
     }
 
+    public bool TryGet<T>(string key, out T? value)
+    {
+        if (!IsEnabled)
+        {
+            value = default;
+            return false;
+        }
+
+        if (_cache.TryGetValue(key, out T? cached) && cached is not null)
+        {
+            Interlocked.Increment(ref _hits);
+            value = cached;
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+
     public async Task<T> GetOrCreateAsync<T>(
         string key,
         Func<CancellationToken, Task<T>> factory,

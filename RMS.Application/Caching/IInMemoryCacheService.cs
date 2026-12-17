@@ -4,6 +4,8 @@ public interface IInMemoryCacheService
 {
     bool IsEnabled { get; }
 
+    bool TryGet<T>(string key, out T? value);
+
     Task<T> GetOrCreateAsync<T>(
         string key,
         Func<CancellationToken, Task<T>> factory,

@@ -29,6 +29,8 @@ namespace RMS.Presentation
         {
             var builder = WebApplication.CreateBuilder(args);
 
+            RMS.Persitence.Repositories.Oracle.OracleConnectionFactory.Configure(builder.Configuration);
+
             var connectionString = builder.Configuration.GetConnectionString("PostgreSqlConnection");
 
             // LOGGING

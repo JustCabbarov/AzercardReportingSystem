@@ -56,7 +56,17 @@ public class AcquiringDeviceService : IAcquiringDeviceService
         if (hasDeviceFilter)
         {
             var allDevicesFilter = CloneDimensionOnlyFilter(f, includeDeviceTypes: false);
-            allDevicesTask = GetDashboardRawCachedAsync(allDevicesFilter, ct);
+            var allDashKey = CacheKeyBuilder.Build("oracle:raw:acquiring:dashboard", allDevicesFilter);
+            if (_cache is not null &&
+                _cache.TryGet<List<AcquiringDashboardRawRow>>(allDashKey, out var cachedAllDash) &&
+                cachedAllDash is not null)
+            {
+                allDevicesTask = Task.FromResult(cachedAllDash);
+            }
+            else
+            {
+                allDevicesTask = GetDeviceSummaryRawCachedAsync(allDevicesFilter, ct);
+            }
             await Task.WhenAll(mainTask, allDevicesTask);
         }
 
@@ -158,6 +168,15 @@ public class AcquiringDeviceService : IAcquiringDeviceService
                 DataTtl,
                 ct);
 
+    private Task<List<AcquiringDashboardRawRow>> GetDeviceSummaryRawCachedAsync(AcquiringDeviceFilter rawFilter, CancellationToken ct)
+        => _cache is null
+            ? _repo.GetDeviceSummaryRawAsync(rawFilter, ct)
+            : _cache.GetOrCreateAsync(
+                CacheKeyBuilder.Build("oracle:raw:acquiring:device-summary", rawFilter),
+                token => _repo.GetDeviceSummaryRawAsync(rawFilter, token),
+                DataTtl,
+                ct);
+
     public Task<DateTime> GetLatestReportDateAsync(CancellationToken ct = default)
         => _cache is null
             ? _repo.GetLatestReportDateAsync(ct)
@@ -196,14 +215,35 @@ public class AcquiringDeviceService : IAcquiringDeviceService
         if (_cache is not null && isWholeMonthAligned)
         {
             DateTime? effectiveFrom;
-            if (r.FromDate is null)
-                effectiveFrom = null;
-            else if (r.ToDate is not null && r.FromDate.Value.Date >= historyStart)
-                effectiveFrom = historyStart;
-            else if (isMonthly && r.FromDate.Value.Date > historyStart)
-                effectiveFrom = historyStart;
+            if (!isMonthly)
+            {
+                if (r.FromDate is not null && r.ToDate is not null && r.FromDate.Value.Date > historyStart)
+                {
+                    var warm24mKey = BuildMonthlyTrendRawKey(r, historyStart, r.ToDate.Value.Date);
+                    if (_cache.TryGet<List<AcquiringMonthlyTrendRawRow>>(warm24mKey, out var warm24mRows) && warm24mRows is not null)
+                    {
+                        sqlSw.Stop();
+                        var reqFromM = new DateTime(r.FromDate.Value.Year, r.FromDate.Value.Month, 1);
+                        var reqToM = new DateTime(r.ToDate.Value.Year, r.ToDate.Value.Month, 1);
+                        var reqFromWarm = warm24mRows
+                            .Where(x => x.Period >= reqFromM && x.Period <= reqToM)
+                            .ToList();
+                        return BuildRolledUpTrendResponse(reqFromWarm, isYear, r.Category, r.AmountUnit);
+                    }
+                }
+                effectiveFrom = r.FromDate?.Date;
+            }
             else
-                effectiveFrom = r.FromDate.Value.Date;
+            {
+                if (r.FromDate is null)
+                    effectiveFrom = null;
+                else if (r.ToDate is not null && r.FromDate.Value.Date >= historyStart)
+                    effectiveFrom = historyStart;
+                else if (r.FromDate.Value.Date > historyStart)
+                    effectiveFrom = historyStart;
+                else
+                    effectiveFrom = r.FromDate.Value.Date;
+            }
 
             DateTime? effectiveTo = r.ToDate?.Date;
             var rawRows = await GetMonthlyTrendRawCachedAsync(r, effectiveFrom, effectiveTo, ct);
@@ -272,11 +312,10 @@ public class AcquiringDeviceService : IAcquiringDeviceService
         return trendResponse;
     }
 
-    private Task<List<AcquiringMonthlyTrendRawRow>> GetMonthlyTrendRawCachedAsync(
+    private static string BuildMonthlyTrendRawKey(
         AcquiringTrendRequest r,
         DateTime? effectiveFrom,
-        DateTime? effectiveTo,
-        CancellationToken ct)
+        DateTime? effectiveTo)
     {
         var rawFilter = CloneDimensionOnlyFilter(r, includeDeviceTypes: true);
         rawFilter.FromDate = effectiveFrom;
@@ -284,14 +323,23 @@ public class AcquiringDeviceService : IAcquiringDeviceService
         var normDim = r.Dimension?.Trim().ToLowerInvariant() ?? "";
         var normDimValues = NormalizeCacheList(r.DimValues);
 
-        if (_cache is null)
-            return _repo.GetMonthlyTrendRawAsync(r, effectiveFrom, effectiveTo, ct);
-
-        var key = CacheKeyBuilder.Build(
+        return CacheKeyBuilder.Build(
             "oracle:raw:acquiring:trend-monthly",
             rawFilter,
             ("Dimension", normDim),
             ("DimValues", normDimValues));
+    }
+
+    private Task<List<AcquiringMonthlyTrendRawRow>> GetMonthlyTrendRawCachedAsync(
+        AcquiringTrendRequest r,
+        DateTime? effectiveFrom,
+        DateTime? effectiveTo,
+        CancellationToken ct)
+    {
+        if (_cache is null)
+            return _repo.GetMonthlyTrendRawAsync(r, effectiveFrom, effectiveTo, ct);
+
+        var key = BuildMonthlyTrendRawKey(r, effectiveFrom, effectiveTo);
 
         return _cache.GetOrCreateAsync(
             key,

@@ -20,6 +20,7 @@ namespace RMS.Domain.Repositories.Oracle
         Task<List<BankItem>> GetSourceBankChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
         Task<List<BankItem>> GetTargetBankChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
         Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
+        Task<List<AcquiringDashboardRawRow>> GetDeviceSummaryRawAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
         Task<List<AcquiringDashboardRawRow>> GetDashboardRawRowsAsync(AcquiringDeviceFilter f, CancellationToken ct = default);
         Task<List<AcquiringMonthlyTrendRawRow>> GetMonthlyTrendRawAsync(
             AcquiringTrendRequest r,
