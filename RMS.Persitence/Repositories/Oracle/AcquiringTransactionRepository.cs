@@ -19,8 +19,11 @@ namespace RMS.Persitence.Repositories.Oracle
         private readonly string _connStr;
         private static readonly SemaphoreSlim _filterOptionsLock = new(1, 1);
         private static readonly SemaphoreSlim _fbiProbeLock = new(1, 1);
+        private static readonly SemaphoreSlim _targetCityRawMapLock = new(1, 1);
         private static volatile bool _fbiProbeCompleted;
         private static readonly ConcurrentDictionary<string, string> _fbiColumnExprs = new(StringComparer.OrdinalIgnoreCase);
+        private static Dictionary<string, List<string>>? _targetCityRawMap;
+        private static DateTime _targetCityRawMapExpiry = DateTime.MinValue;
 
         private static readonly Dictionary<string, (string Column, string Template)> FbiIndexMap = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -163,8 +166,108 @@ namespace RMS.Persitence.Repositories.Oracle
             return list.Count > 0 ? list : null;
         }
 
-        private static FilterBuilder BuildDimensionFilter(AcquiringDeviceFilter f, string alias = "m", bool includeDeviceTypes = true)
+        private async Task<Dictionary<string, List<string>>> GetTargetCityRawMapAsync(CancellationToken ct)
         {
+            if (OracleRepositoryBase.StaticCacheEnabled &&
+                _targetCityRawMap is not null &&
+                DateTime.UtcNow < _targetCityRawMapExpiry)
+            {
+                return _targetCityRawMap;
+            }
+
+            var acquired = await _targetCityRawMapLock.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            try
+            {
+                if (OracleRepositoryBase.StaticCacheEnabled &&
+                    _targetCityRawMap is not null &&
+                    DateTime.UtcNow < _targetCityRawMapExpiry)
+                {
+                    return _targetCityRawMap;
+                }
+
+                var hint = SelectHint(ParallelHint("m"));
+                var sql = $"""
+                    SELECT {hint} DISTINCT target_city
+                    FROM mv_acquiring_device_transaction m
+                    WHERE target_city IS NOT NULL
+                    """;
+
+                var rawValues = await OracleConnectionFactory.ExecuteReadWithRetryAsync(
+                    _connStr,
+                    db => db.QueryAsync<string>(new CommandDefinition(
+                        sql,
+                        commandTimeout: OracleConnectionFactory.DefaultCommandTimeoutSeconds,
+                        cancellationToken: ct)),
+                    ct);
+
+                var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var raw in rawValues)
+                {
+                    if (string.IsNullOrWhiteSpace(raw))
+                        continue;
+
+                    var canon = AzMapRepository.NormalizeCity(raw);
+                    if (!map.TryGetValue(canon, out var list))
+                    {
+                        list = new List<string>();
+                        map[canon] = list;
+                    }
+                    if (!list.Contains(raw, StringComparer.Ordinal))
+                        list.Add(raw);
+                }
+
+                if (OracleRepositoryBase.StaticCacheEnabled)
+                {
+                    _targetCityRawMap = map;
+                    _targetCityRawMapExpiry = DateTime.UtcNow.AddHours(20);
+                }
+
+                return map;
+            }
+            finally
+            {
+                if (acquired)
+                    _targetCityRawMapLock.Release();
+            }
+        }
+
+        private async Task<List<string>?> ResolveTargetCitiesAsync(List<string>? requestedCities, CancellationToken ct)
+        {
+            if (requestedCities is null || requestedCities.Count == 0)
+                return null;
+
+            var cleaned = requestedCities
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c.Trim())
+                .ToList();
+
+            if (cleaned.Count == 0)
+                return null;
+
+            var rawMap = await GetTargetCityRawMapAsync(ct);
+            var resolved = new List<string>();
+
+            foreach (var city in cleaned)
+            {
+                var canon = AzMapRepository.NormalizeCity(city);
+                if (rawMap.TryGetValue(canon, out var rawValues) && rawValues.Count > 0)
+                    resolved.AddRange(rawValues);
+                else
+                    resolved.Add(city);
+            }
+
+            return resolved.Distinct(StringComparer.Ordinal).ToList();
+        }
+
+        private async Task<FilterBuilder> BuildDimensionFilterAsync(
+            AcquiringDeviceFilter f,
+            string alias = "m",
+            bool includeDeviceTypes = true,
+            CancellationToken ct = default)
+        {
+            await EnsureFbiMetadataLoadedAsync(ct);
+            var resolvedTargetCities = await ResolveTargetCitiesAsync(f.TargetCities, ct);
+
             var fb = new FilterBuilder();
             if (includeDeviceTypes)
                 fb.AddList($"{alias}.acquiring_device_type_calc", "DeviceTypes", NormalizeUpperList(f.AcquiringDeviceTypes));
@@ -177,13 +280,17 @@ namespace RMS.Persitence.Repositories.Oracle
                 .AddList(ColExpr(alias, "is_acquiring_category"), "AcqCat", f.AcquiringCategories)
                 .AddList(ColExpr(alias, "target_bank_name"), "TgtBank", f.TargetBankNames)
                 .AddList(ColExpr(alias, "source_bank_name"), "SrcBank", f.SourceBankNames)
-                .AddList(ColExpr(alias, "target_city"), "TgtCity", f.TargetCities)
+                .AddList(ColExpr(alias, "target_city"), "TgtCity", resolvedTargetCities)
                 .AddList(ColExpr(alias, "payment_system"), "PaySys", f.PaymentSystems)
                 .AddList(ColExpr(alias, "is_contactless"), "Contactless", NormalizeContactlessList(f.ContactlessStatuses));
         }
 
-        private static FilterBuilder BuildCommonFilter(AcquiringDeviceFilter f, string alias = "m", bool includeDeviceTypes = true)
-            => BuildDimensionFilter(f, alias, includeDeviceTypes)
+        private async Task<FilterBuilder> BuildCommonFilterAsync(
+            AcquiringDeviceFilter f,
+            string alias = "m",
+            bool includeDeviceTypes = true,
+            CancellationToken ct = default)
+            => (await BuildDimensionFilterAsync(f, alias, includeDeviceTypes, ct))
                 .AddTimestampRange($"{alias}.report_date", "FromDate", "ToDate", f.FromDate, f.ToDate);
 
         private static decimal GetDivisor(string unit) => unit switch
@@ -217,6 +324,8 @@ namespace RMS.Persitence.Repositories.Oracle
         {
             _filterOptionsCacheExpiry = DateTime.MinValue;
             Volatile.Write(ref _cachedFilterOptions, null);
+            _targetCityRawMapExpiry = DateTime.MinValue;
+            Volatile.Write(ref _targetCityRawMap, null);
             _fbiProbeCompleted = false;
             _fbiColumnExprs.Clear();
         }
@@ -256,7 +365,6 @@ namespace RMS.Persitence.Repositories.Oracle
                             is_acquiring_category,
                             target_bank_name,
                             source_bank_name,
-                            target_city,
                             payment_system,
                             is_contactless,
                             MIN(report_date) AS min_d,
@@ -271,7 +379,6 @@ namespace RMS.Persitence.Repositories.Oracle
                             is_acquiring_category,
                             target_bank_name,
                             source_bank_name,
-                            target_city,
                             payment_system,
                             is_contactless
                     )
@@ -285,7 +392,6 @@ namespace RMS.Persitence.Repositories.Oracle
                             WHEN GROUPING(is_acquiring_category) = 0      THEN 'acq_cat'
                             WHEN GROUPING(target_bank_name) = 0           THEN 'tgt_bank'
                             WHEN GROUPING(source_bank_name) = 0           THEN 'src_bank'
-                            WHEN GROUPING(target_city) = 0                THEN 'tgt_city'
                             WHEN GROUPING(payment_system) = 0             THEN 'pay_sys'
                             WHEN GROUPING(is_contactless) = 0             THEN 'contactless'
                             ELSE 'minmax'
@@ -299,7 +405,6 @@ namespace RMS.Persitence.Repositories.Oracle
                             WHEN GROUPING(is_acquiring_category) = 0      THEN TO_CHAR(is_acquiring_category)
                             WHEN GROUPING(target_bank_name) = 0           THEN TO_CHAR(target_bank_name)
                             WHEN GROUPING(source_bank_name) = 0           THEN TO_CHAR(source_bank_name)
-                            WHEN GROUPING(target_city) = 0                THEN TO_CHAR(target_city)
                             WHEN GROUPING(payment_system) = 0             THEN TO_CHAR(payment_system)
                             WHEN GROUPING(is_contactless) = 0             THEN TO_CHAR(is_contactless)
                             ELSE NULL
@@ -307,11 +412,11 @@ namespace RMS.Persitence.Repositories.Oracle
                         CASE WHEN GROUPING_ID(
                             acquiring_device_type_calc, trans_group, operation_type, token_status,
                             mcc, is_acquiring_category, target_bank_name, source_bank_name,
-                            target_city, payment_system, is_contactless) = 2047 THEN MIN(min_d) END AS min_date,
+                            payment_system, is_contactless) = 1023 THEN MIN(min_d) END AS min_date,
                         CASE WHEN GROUPING_ID(
                             acquiring_device_type_calc, trans_group, operation_type, token_status,
                             mcc, is_acquiring_category, target_bank_name, source_bank_name,
-                            target_city, payment_system, is_contactless) = 2047 THEN MAX(max_d) END AS max_date
+                            payment_system, is_contactless) = 1023 THEN MAX(max_d) END AS max_date
                     FROM base
                     GROUP BY GROUPING SETS (
                         (acquiring_device_type_calc),
@@ -322,7 +427,6 @@ namespace RMS.Persitence.Repositories.Oracle
                         (is_acquiring_category),
                         (target_bank_name),
                         (source_bank_name),
-                        (target_city),
                         (payment_system),
                         (is_contactless),
                         ()
@@ -360,7 +464,7 @@ namespace RMS.Persitence.Repositories.Oracle
                     AcquiringCategories  = Pick("acq_cat"),
                     TargetBanks          = Pick("tgt_bank"),
                     SourceBanks          = Pick("src_bank"),
-                    TargetCities         = Pick("tgt_city"),
+                    TargetCities         = new List<string>(),
                     PaymentSystems       = Pick("pay_sys"),
                     ContactlessStatuses  = Pick("contactless"),
                     MinDate              = minmax?.Min_Date ?? DateTime.MinValue,
@@ -401,8 +505,7 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         public async Task<List<DeviceSummaryRow>> GetDeviceSummaryAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
-            var filter = BuildCommonFilter(f);
+            var filter = await BuildCommonFilterAsync(f, ct: ct);
             var divisor = GetDivisor(f.AmountUnit);
             var dp = new DynamicParameters(filter.Parameters);
             dp.Add("Divisor", divisor);
@@ -435,8 +538,7 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         public async Task<List<AcqPieItem>> GetPieChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
-            var filter = BuildCommonFilter(f);
+            var filter = await BuildCommonFilterAsync(f, ct: ct);
             var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
             var valExpr = GetValueExpr(f.Category);
             var dp = new DynamicParameters(filter.Parameters);
@@ -474,8 +576,7 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         public async Task<List<TransGroupItem>> GetTransGroupChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
-            var filter = BuildCommonFilter(f);
+            var filter = await BuildCommonFilterAsync(f, ct: ct);
             var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
             var valExpr = GetValueExpr(f.Category);
             var dp = new DynamicParameters(filter.Parameters);
@@ -513,8 +614,7 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         public async Task<List<PaymentSystemItem>> GetPaymentSystemChartAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
-            var filter = BuildCommonFilter(f);
+            var filter = await BuildCommonFilterAsync(f, ct: ct);
             var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
             var valExpr = GetValueExpr(f.Category);
             var dp = new DynamicParameters(filter.Parameters);
@@ -552,10 +652,9 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         public async Task<AcqTrendResponse> GetTrendAsync(AcquiringTrendRequest r, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
             var isTotal = IsTotalDimension(r.Dimension);
             var dim = isTotal ? null : SafeDim(r.Dimension);
-            var filter = BuildCommonFilter(r);
+            var filter = await BuildCommonFilterAsync(r, ct: ct);
 
             if (!isTotal && r.DimValues?.Count > 0)
                 filter.AddList($"m.{dim}", "DimValues", r.DimValues);
@@ -623,10 +722,9 @@ namespace RMS.Persitence.Repositories.Oracle
         public async Task<(AcqTrendResponse Trend, AcqTrendResponse History)> GetTrendWithHistoryAsync(
             AcquiringTrendRequest r, DateTime historyStart, DateTime historyEnd, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
             var isTotal = IsTotalDimension(r.Dimension);
             var dim = isTotal ? null : SafeDim(r.Dimension);
-            var unionFilter = BuildDimensionFilter(r);
+            var unionFilter = await BuildDimensionFilterAsync(r, ct: ct);
 
             if (!isTotal && r.DimValues?.Count > 0)
                 unionFilter.AddList($"m.{dim}", "DimValues", r.DimValues);
@@ -730,10 +828,9 @@ namespace RMS.Persitence.Repositories.Oracle
             DateTime? effectiveToDate,
             CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
             var isTotal = IsTotalDimension(r.Dimension);
             var dim = isTotal ? null : SafeDim(r.Dimension);
-            var filter = BuildDimensionFilter(r)
+            var filter = (await BuildDimensionFilterAsync(r, ct: ct))
                 .AddTimestampRange("m.report_date", "FromDate", "ToDate", effectiveFromDate, effectiveToDate);
 
             if (!isTotal && r.DimValues?.Count > 0)
@@ -794,8 +891,7 @@ namespace RMS.Persitence.Repositories.Oracle
         private async Task<List<BankItem>> GetBankChartInternalAsync(
             AcquiringDeviceFilter f, string bankColumn, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
-            var filter = BuildCommonFilter(f).AddRaw($"{bankColumn} IS NOT NULL");
+            var filter = (await BuildCommonFilterAsync(f, ct: ct)).AddRaw($"{bankColumn} IS NOT NULL");
             var divisor = IsCountCategory(f.Category) ? 1m : GetDivisor(f.AmountUnit);
             var valExpr = GetValueExpr(f.Category);
             var dp = new DynamicParameters(filter.Parameters);
@@ -852,8 +948,7 @@ namespace RMS.Persitence.Repositories.Oracle
         // ─────────────────────────────────────────────
         public async Task<List<AcquiringDashboardRawRow>> GetDeviceSummaryRawAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
-            var filter = BuildCommonFilter(f, includeDeviceTypes: false);
+            var filter = await BuildCommonFilterAsync(f, includeDeviceTypes: false, ct: ct);
             var hint = SelectHint(ParallelHint("m"));
 
             var sql = $"""
@@ -876,8 +971,7 @@ namespace RMS.Persitence.Repositories.Oracle
 
         public async Task<List<AcquiringDashboardRawRow>> GetDashboardRawRowsAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         {
-            await EnsureFbiMetadataLoadedAsync(ct);
-            var filter = BuildCommonFilter(f);
+            var filter = await BuildCommonFilterAsync(f, ct: ct);
             var baseHint = SelectHint("NO_MERGE", ParallelHint("m"));
 
             var mainSql = $"""

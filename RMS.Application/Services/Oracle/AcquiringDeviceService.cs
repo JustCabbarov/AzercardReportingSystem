@@ -14,27 +14,60 @@ public class AcquiringDeviceService : IAcquiringDeviceService
     private static readonly TimeSpan DataTtl = TimeSpan.FromHours(20);
 
     private readonly IAcquiringDeviceRepository _repo;
+    private readonly IAzMapService? _azMapService;
     private readonly IInMemoryCacheService? _cache;
     private readonly ILogger<AcquiringDeviceService>? _logger;
 
     public AcquiringDeviceService(
         IAcquiringDeviceRepository repo,
         IInMemoryCacheService? cache = null,
-        ILogger<AcquiringDeviceService>? logger = null)
+        ILogger<AcquiringDeviceService>? logger = null,
+        IAzMapService? azMapService = null)
     {
         _repo = repo;
+        _azMapService = azMapService;
         _cache = cache;
         _logger = logger;
     }
 
     public Task<AcquiringFilterOptionsResponse> GetFilterOptionsAsync(CancellationToken ct = default)
         => _cache is null
-            ? _repo.GetFilterOptionsAsync(ct)
+            ? ComputeFilterOptionsAsync(ct)
             : _cache.GetOrCreateAsync(
                 "oracle:lookup:acquiring:filter-options",
-                token => _repo.GetFilterOptionsAsync(token),
+                ComputeFilterOptionsAsync,
                 LookupTtl,
                 ct);
+
+    private async Task<AcquiringFilterOptionsResponse> ComputeFilterOptionsAsync(CancellationToken ct)
+    {
+        var repoTask = _repo.GetFilterOptionsAsync(ct);
+        var citiesTask = _azMapService is not null
+            ? _azMapService.GetDistinctCitiesAsync(ct)
+            : Task.FromResult<IEnumerable<string>>(Array.Empty<string>());
+
+        await Task.WhenAll(repoTask, citiesTask);
+
+        var repoOptions = await repoTask;
+        var azCities = (await citiesTask).ToList();
+
+        return new AcquiringFilterOptionsResponse
+        {
+            AcquiringDeviceTypes = repoOptions.AcquiringDeviceTypes,
+            TransGroups = repoOptions.TransGroups,
+            OperationTypes = repoOptions.OperationTypes,
+            TokenStatuses = repoOptions.TokenStatuses,
+            Mccs = repoOptions.Mccs,
+            AcquiringCategories = repoOptions.AcquiringCategories,
+            TargetBanks = repoOptions.TargetBanks,
+            SourceBanks = repoOptions.SourceBanks,
+            TargetCities = azCities.Count > 0 ? azCities : repoOptions.TargetCities,
+            PaymentSystems = repoOptions.PaymentSystems,
+            ContactlessStatuses = repoOptions.ContactlessStatuses,
+            MinDate = repoOptions.MinDate,
+            MaxDate = repoOptions.MaxDate,
+        };
+    }
 
     public Task<AcquiringDashboardResponse> GetDashboardAsync(AcquiringDeviceFilter f, CancellationToken ct = default)
         => _cache is null
