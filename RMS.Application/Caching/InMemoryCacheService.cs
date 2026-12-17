@@ -17,9 +17,9 @@ public sealed class InMemoryCacheService : IInMemoryCacheService
     }
 
     private readonly IMemoryCache _cache;
-    private readonly ConcurrentDictionary<string, byte> _keys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _keys = new(StringComparer.Ordinal);
     private readonly object _locksGate = new();
-    private readonly Dictionary<string, RefCountedLock> _locks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RefCountedLock> _locks = new(StringComparer.Ordinal);
     private readonly ConcurrentBag<Action> _clearHooks = new();
 
     private long _hits;

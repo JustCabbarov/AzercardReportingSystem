@@ -88,6 +88,7 @@ public static class CacheKeyBuilder
                         items.Add(str);
                 }
                 if (items.Count == 0) return;
+                items.Sort(StringComparer.Ordinal);
                 sb.Append('|').Append(key).Append('=').Append(string.Join(",", items));
                 break;
 
